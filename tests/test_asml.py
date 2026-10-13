@@ -5,12 +5,21 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from mc_valuation.asml.assumptions import ASML_INPUTS, ASML_MARKET, ASML_OPERATIONS, FIRST_VERSION
+from mc_valuation.asml.assumptions import ASML_INPUTS, ASML_MARKET, ASML_OPERATIONS, FIRST_VERSION, SECOND_VERSION
+from mc_valuation.asml.comparables import (
+    ASML_EPS_2027_CONSENSUS,
+    analyst_targets_today,
+    football_field,
+    peer_implied_values,
+    peer_table,
+)
 from mc_valuation.asml.model import (
     cost_of_capital,
     enterprise_value,
+    fade_weights,
     free_cash_flows,
     ramp,
+    revenue_2030_from_market,
     revenue_path,
     terminal_multiple,
     terminal_value,
@@ -33,19 +42,43 @@ def test_net_cash_from_balance_sheet() -> None:
     assert ASML_MARKET.net_cash == pytest.approx(8_679.6e6)
 
 
-def test_revenue_path_hits_guidance_and_target() -> None:
-    path = revenue_path(np.array([75e9]), np.array([0.08]), np.array([0.025]))
+def test_revenue_path_hits_guidance_consensus_and_target() -> None:
+    path = revenue_path(np.array([75e9]), np.array([0.08]), np.array([0.025]), np.array([2042]))
     assert path.shape == (1, ASML_OPERATIONS.horizon_years)
     assert path[0, 0] == pytest.approx(ASML_OPERATIONS.revenue_first_year)  # 2026 = guidance midpoint
+    assert path[0, 1] == pytest.approx(ASML_OPERATIONS.revenue_second_year)  # 2027 = analyst consensus
     assert path[0, ASML_OPERATIONS.years_to_target - 1] == pytest.approx(75e9)  # 2030 = driver
     assert path[0, 5] == pytest.approx(75e9 * 1.08)  # 2031 grows at the full driver rate
+    growth_2028_2030 = path[0, 2:5] / path[0, 1:4] - 1
+    assert np.allclose(growth_2028_2030, growth_2028_2030[0])  # constant growth from 2027 to 2030
 
 
-def test_growth_fades_towards_terminal_growth() -> None:
-    path = revenue_path(np.array([75e9]), np.array([0.10]), np.array([0.025]))[0]
-    growth = path[5:] / path[4:-1] - 1
-    assert np.all(np.diff(growth) < 0)
-    assert growth[-1] == pytest.approx(0.025 + (0.10 - 0.025) / 10)  # last fade step before the perpetual rate
+def test_revenue_path_without_consensus_anchor() -> None:
+    no_anchor = replace(ASML_OPERATIONS, revenue_second_year=None)
+    path = revenue_path(75e9, 0.08, 0.025, 2042, no_anchor)
+    growth_2027_2030 = path[1:5] / path[:4] - 1
+    assert np.allclose(growth_2027_2030, (75e9 / ASML_OPERATIONS.revenue_first_year) ** 0.25 - 1)
+
+
+def test_growth_fades_to_terminal_growth_by_the_end_year() -> None:
+    path = revenue_path(np.array([75e9]), np.array([0.10]), np.array([0.025]), np.array([2040]))[0]
+    growth = path[5:] / path[4:-1] - 1  # 2031 → 2050
+    fade = growth[:10]  # 2031–2040
+    assert np.all(np.diff(fade) < 0)
+    assert fade[-1] == pytest.approx(0.025 + (0.10 - 0.025) / 10)  # last fade step, in 2040
+    assert np.allclose(growth[10:], 0.025)  # perpetual growth from 2041
+
+
+def test_fade_weights_handle_fractional_years_and_reject_early_ends() -> None:
+    weights = fade_weights(2032.5)  # fade of 2.5 years: 1, 0.6, 0.2, then 0
+    assert weights[:4] == pytest.approx([1.0, 0.6, 0.2, 0.0])
+    with pytest.raises(ValueError):
+        fade_weights(2030)
+
+
+def test_revenue_2030_from_market() -> None:
+    # $220bn of WFE × 38% ÷ 1.15 $ per € = €72.7bn.
+    assert revenue_2030_from_market(220e9, 0.38, 1.15) == pytest.approx(72.696e9, rel=1e-4)
 
 
 def test_margin_ramp_reaches_target_and_stays_flat() -> None:
@@ -56,8 +89,9 @@ def test_margin_ramp_reaches_target_and_stays_flat() -> None:
 
 def test_first_year_consistent_with_guidance() -> None:
     center = central_values()
-    flows = free_cash_flows(center["revenue_2030"], center["gross_margin_2030"], center["opex_ratio"],
-                            center["growth_2031"], center["terminal_growth"])
+    revenue_2030 = revenue_2030_from_market(center["wfe_2030"], center["asml_wfe_share"], ASML_MARKET.eur_usd)
+    flows = free_cash_flows(revenue_2030, center["gross_margin_2030"], center["opex_ratio"],
+                            center["growth_2031"], center["terminal_growth"], center["growth_end_year"])
     # 2026: €44bn of sales at 55% gross margin and 17% opex ⇒ operating margin of 38%.
     assert flows["ebit"][0] / flows["revenue"][0] == pytest.approx(0.38)
 
@@ -87,6 +121,9 @@ def test_enterprise_value_of_a_growing_perpetuity() -> None:
     fcf = 100 * (1 + growth) ** np.arange(10)
     terminal = fcf[-1] * (1 + growth) / (wacc - growth)
     assert enterprise_value(fcf[np.newaxis, :], terminal, np.array([wacc]))[0] == pytest.approx(100 / (wacc - growth))
+    # Mid-year: every flow arrives six months earlier, worth (1 + WACC)^0.5 more.
+    mid_year = enterprise_value(fcf[np.newaxis, :], terminal, np.array([wacc]), mid_year=True)[0]
+    assert mid_year == pytest.approx(100 / (wacc - growth) * np.sqrt(1 + wacc))
 
 
 def test_wacc_below_growth_is_rejected() -> None:
@@ -94,11 +131,14 @@ def test_wacc_below_growth_is_rejected() -> None:
         terminal_multiple(0.02, 0.025)
 
 
-def test_first_version_is_reproduced() -> None:
-    # The first version of the model (10 years, Gordon growth on the 2035 FCF, WACC 9%) gave €1,068.
-    value = value_scenarios(FIRST_VERSION["central_drivers"], FIRST_VERSION["operations"])
-    assert float(value) == pytest.approx(FIRST_VERSION["results"]["Value, central scenario"], abs=0.5)
+def test_earlier_versions_are_reproduced() -> None:
+    # First version (10 years, Gordon growth on the 2035 FCF, WACC 9%): €1,068. Second version (fade to 2040,
+    # value-driver terminal value, WACC 8.7%, end-of-year discounting): €1,210.
+    for version in (FIRST_VERSION, SECOND_VERSION):
+        value = value_scenarios(version["central_drivers"], version["operations"])
+        assert float(value) == pytest.approx(version["results"]["Value, central scenario"], abs=0.5)
     bridge = model_bridge()
+    assert bridge["Value per share"].iloc[0] == pytest.approx(1_068.3, abs=0.1)
     assert bridge["Value per share"].iloc[-1] == pytest.approx(central_value())
 
 
@@ -120,14 +160,23 @@ def test_value_per_share_is_vectorized_and_increasing_in_revenue() -> None:
     assert values[1] > values[0] > 0
 
 
+def test_longer_high_growth_period_adds_value() -> None:
+    values = value_scenarios({**central_values(), "growth_end_year": np.array([2036, 2042, 2050])})
+    assert np.all(np.diff(values) > 0)
+
+
 def test_simulation_correlation_and_reproducibility() -> None:
     first = simulate_asml(200_000, seed=3, revenue_margin_correlation=0.5)
     second = simulate_asml(200_000, seed=3, revenue_margin_correlation=0.5)
     assert first.equals(second)
-    achieved = np.corrcoef(first["revenue_2030"], first["gross_margin_2030"])[0, 1]
+    achieved = np.corrcoef(first["wfe_2030"], first["gross_margin_2030"])[0, 1]
     assert achieved == pytest.approx(0.5, abs=0.04)  # PERT and mixture transformations slightly attenuate ρ
-    assert np.corrcoef(first["beta"], first["revenue_2030"])[0, 1] == pytest.approx(0, abs=0.01)
-    assert first["revenue_2030"].mean() == pytest.approx(ASML_INPUTS.revenue_2030.mean, rel=0.005)
+    assert np.corrcoef(first["beta"], first["wfe_2030"])[0, 1] == pytest.approx(0, abs=0.01)
+    assert first["wfe_2030"].mean() == pytest.approx(ASML_INPUTS.wfe_2030.mean, rel=0.005)
+    # WFE and ASML's share are independent, so E[revenue] = E[WFE] × E[share] ÷ EUR/USD.
+    expected_revenue = ASML_INPUTS.wfe_2030.mean * ASML_INPUTS.asml_wfe_share.mean / ASML_MARKET.eur_usd
+    assert first["revenue_2030"].mean() == pytest.approx(expected_revenue, rel=0.005)
+    assert first["growth_end_year"].mean() == pytest.approx(ASML_INPUTS.growth_end_year.mean, abs=0.05)
 
 
 def test_correlation_matrix_is_valid() -> None:
@@ -145,3 +194,28 @@ def test_implied_value_reproduces_share_price() -> None:
     implied_wacc = implied_value("wacc", 0.04, 0.15)
     value = value_scenarios({**central_values(), "wacc": implied_wacc})
     assert float(value) == pytest.approx(ASML_MARKET.share_price, abs=1e-6)
+    long_horizon = replace(ASML_OPERATIONS, horizon_years=100)
+    implied_end = implied_value("growth_end_year", 2031, 2124, operations=long_horizon)
+    value = value_scenarios({**central_values(), "growth_end_year": implied_end}, long_horizon)
+    assert float(value) == pytest.approx(ASML_MARKET.share_price, abs=1e-6)
+
+
+def test_peer_multiples() -> None:
+    table = peer_table()
+    assert table.loc["Peer median", "Forward P/E"] == pytest.approx(32.67)
+    implied = peer_implied_values()
+    assert implied["Median"] == pytest.approx(32.67 * ASML_EPS_2027_CONSENSUS)
+    assert implied["Low"] < implied["Median"] < implied["High"]
+
+
+def test_analyst_targets_are_converted_and_discounted() -> None:
+    targets = analyst_targets_today(cost_of_equity=0.087)
+    assert targets["Median"] == pytest.approx(2_190.0 / ASML_MARKET.eur_usd / 1.087)
+
+
+def test_football_field_layout() -> None:
+    dcf = np.arange(1, 101, dtype=float)
+    table = football_field(dcf, dcf * 2, cost_of_equity=0.087)
+    assert list(table.columns) == ["Low", "Central", "High", "Share price"]
+    assert table.iloc[0]["Central"] == pytest.approx(np.percentile(dcf, 50))
+    assert np.all(table["Low"] <= table["Central"]) and np.all(table["Central"] <= table["High"])

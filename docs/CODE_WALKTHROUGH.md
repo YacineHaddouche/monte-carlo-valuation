@@ -138,21 +138,23 @@ The same logic, applied to a listed company. The NPV is replaced by a DCF and a 
 P(NPV < 0) is replaced by P(value < share price).
 
 **`assumptions.py`.** Every number carries its source as a comment (2025 annual report page or note, Q2
-2026 guidance, Euronext price, Damodaran's implied premium). The module has four blocks:
+2026 guidance, SEMI forecasts, analyst consensus, Euronext price, Damodaran's implied premium). The module
+has four blocks:
 
 - `MarketData`: share price, number of shares, cash, debt, leases, non-operating assets, dividends paid
-  since the balance-sheet date;
-- `OperatingAssumptions`: what is treated as certain (2026 guidance, tax rate, capex and D&A ratios,
-  horizon of 15 years, long-run return on new capital `terminal_ronic`, terminal-value method);
-- `UncertainInputs`: the eight simulated drivers;
-- `FIRST_VERSION`: the settings and results of the first, two-stage version of the model, kept so that the
-  dashboard and the report can show how each change moved the value.
+  since the balance-sheet date, EUR/USD;
+- `OperatingAssumptions`: what is treated as certain (2026 guidance, 2027 consensus revenue, tax rate,
+  capex and D&A ratios, horizon of 25 years, long-run return on new capital `terminal_ronic`,
+  terminal-value method, mid-year discounting);
+- `UncertainInputs`: the ten simulated drivers;
+- `FIRST_VERSION` and `SECOND_VERSION`: the settings and results of the earlier versions of the model,
+  kept so that the dashboard and the report can show how each change moved the value.
 
 `net_cash = cash − debt − lease_liabilities`. ASML holds more cash than debt, so net cash is *added* to the
 Enterprise Value. Leases count as debt because their payments are a fixed financial commitment.
 
-**`PertMixture` (in `distributions.py`).** Revenue in 2030 is a weighted mixture of three PERTs, one per
-regime (downturn, base, AI super-cycle). Its CDF is the weighted sum of the regimes' CDFs
+**`PertMixture` (in `distributions.py`).** The WFE market in 2030 is a weighted mixture of three PERTs, one
+per regime (downturn, base, AI super-cycle). Its CDF is the weighted sum of the regimes' CDFs
 (`mixture_cdf`). There is no formula for its inverse, so `mixture_ppf` tabulates the CDF on 20,001 points
 and inverts it with `np.interp(probabilities, cdf, grid)`, swapping the roles of x and y. This keeps the
 mixture compatible with the copula, which needs an inverse CDF for every driver.
@@ -160,12 +162,18 @@ mixture compatible with the copula, which needs an inverse CDF for every driver.
 **`model.py`.**
 
 - `_column` turns an array of n scenarios (shape `(n,)`) into a column (shape `(n, 1)`). Multiplied by an
-  array of 15 years (shape `(15,)`), NumPy automatically produces an `(n, 15)` matrix: one row per
+  array of 25 years (shape `(25,)`), NumPy automatically produces an `(n, 25)` matrix: one row per
   scenario, one column per year. This is **broadcasting**, and it needs no loop over scenarios or years.
 - `cost_of_capital`: CAPM, `Rf + β × ERP`. Debt is negligible, so the WACC equals the cost of equity.
-- `revenue_path`: from 2026 to 2030, `first × (target / first) ** step` with `step` = 0, ¼, ½, ¾, 1 gives
-  constant growth that lands exactly on the 2030 driver. From 2031, `fade` = 1, 0.9 … 0.1 shrinks the
-  extra growth towards perpetual growth by 2040, and `np.cumprod` compounds it year after year.
+- `revenue_2030_from_market`: WFE market in $ × ASML revenue per $ of WFE ÷ EUR/USD gives revenue in €.
+- `fade_weights`: the share of the 2031 extra growth still present each year. With an end year of 2040:
+  1, 0.9 … 0.1 over 2031–2040, then 0. `np.clip` keeps it between 0 and 1, so one formula handles every
+  simulated end year, fractional ones included (a fade of 12.6 years is fine).
+- `revenue_path`: 2026 is the guidance and 2027 the consensus; from 2027 to 2030,
+  `start × (target / start) ** step` with `step` = 0, ⅓, ⅔, 1 gives constant growth that lands exactly on
+  the 2030 driver. From 2031, growth = perpetual + (2031 growth − perpetual) × fade weight, and
+  `np.cumprod` compounds it year after year. `np.broadcast_to` gives every input the same shape first, so a
+  single revenue can be combined with an array of end years.
 - `ramp`: moves the gross margin and the cost ratio linearly from their 2026 value to their 2030 value,
   then keeps them flat.
 - `free_cash_flows`: EBIT = sales × (gross margin − cost ratio); NOPAT = EBIT − tax; FCF = NOPAT + D&A −
@@ -177,25 +185,33 @@ mixture compatible with the copula, which needs an inverse CDF for every driver.
   `NOPAT / WACC`, and with RONIC = WACC growth adds no value. The same function also offers an exit
   multiple (`multiple × NOPAT`) as a cross-check, and the first version's Gordon growth on the last FCF.
 - `enterprise_value`: the sum of discounted FCFs plus the discounted terminal value. A test checks that a
-  growing perpetuity gives back `FCF / (WACC − g)`.
+  growing perpetuity gives back `FCF / (WACC − g)`. With `mid_year=True` the result is multiplied by
+  `(1 + WACC) ** 0.5`: each flow arrives six months earlier than 31 December.
 - `value_per_share`: equity value at 31 December 2025 per share, then **rolled forward** to the share-price
   date: `× (1 + WACC) ** (275 / 365)` for the time value, minus the dividends paid in between. Without it,
   a December 2025 value would be compared with an October 2026 price.
 
 **`simulation.py`.**
 
-- The same copula, with an 8×8 matrix where only the Revenue–Gross margin pair is set to ρ.
+- The same copula, with a 10×10 matrix where only the WFE market–Gross margin pair is set to ρ.
   `inverse_distribution` picks `mixture_ppf`, `pert_ppf` or `normal_ppf` depending on the distribution
   type. The WACC and the implied terminal multiple are then computed for each scenario.
-- `value_scenarios`: values a set of drivers; a `"wacc"` entry overrides `Rf + β × ERP`, which the reverse
-  DCF and the comparison with the first version use.
-- `regime_table`: reruns the simulation inside each revenue regime, to see which regime the price needs.
+- `value_scenarios`: values a set of drivers; a `"wacc"` entry overrides `Rf + β × ERP` and a
+  `"revenue_2030"` entry overrides WFE × share ÷ EUR/USD, which the reverse DCF and the earlier versions use.
+- `regime_table`: reruns the simulation inside each WFE market regime, to see which regime the price needs.
 - `tornado_table`: one driver at a time moves from its P5 to its P95.
 - `implied_value` (**reverse DCF**): `optimize.brentq(gap, lower, upper)` finds the value x such that
   `value_per_share(x) − share_price = 0`, as long as the function changes sign between `lower` and
   `upper`. This answers the question "what does the market assume?".
 - `model_bridge`: the central value under the first version, then after each change (longer fade,
-  value-driver terminal value, WACC from its components), so each step's effect can be read separately.
+  value-driver terminal value, WACC from its components, mid-year discounting, 2027 consensus, simulated
+  end of the high-growth period, revenue from the WFE market), so each step's effect can be read separately.
+
+**`comparables.py`.** Peer multiples (forward P/E, trailing P/E, EV / EBIT) for Applied Materials, Lam
+Research and KLA, stored with their date and source. `peer_implied_values` multiplies the lowest, median
+and highest forward P/E by ASML's 2027 consensus EPS. `analyst_targets_today` converts the analysts' $
+targets into € and discounts them back one year, since a target is a price expected in twelve months.
+`football_field` lines up low / central / high values for each method next to the share price.
 
 ## 10. Tests (`tests/`)
 
@@ -210,8 +226,10 @@ key tests are:
 - same seed ⇒ same results. For independent normals, the simulated mean matches the base-case NPV
   within 4 SE, because the model is linear in each input and the inputs are independent and centred on
   the base case;
-- ASML: net cash from the balance sheet, revenue path hitting the guidance and the 2030 driver, fading
-  growth, CAPM, value-driver and exit-multiple terminal values, growing-perpetuity check, mixture weights
+- ASML: net cash from the balance sheet, revenue path hitting the guidance, the 2027 consensus and the
+  2030 driver, fading growth reaching the perpetual rate by the end year, fractional fade lengths, revenue
+  from the WFE market, mid-year discounting, a longer high-growth period adding value, peer multiples and
+  the football field, CAPM, value-driver and exit-multiple terminal values, growing-perpetuity check, mixture weights
   and inverse CDF, the first version's €1,068 reproduced exactly, achieved correlation, and a reverse DCF
   that reproduces the share price;
 - both dashboard pages run without error.

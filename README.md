@@ -13,17 +13,19 @@ edit every assumption and rerun the simulation in the browser.
 
 | | Investment project (NPV) | ASML (value per share) |
 | --- | --- | --- |
-| Deterministic / central value | €33,973 | €1,210 |
-| Monte Carlo mean (1,000,000 iterations) | −€15,688 | €1,210 |
-| P5 / P95 | −€208,948 / €184,174 | €766 / €1,796 |
-| Probability of the adverse outcome | **P(NPV < 0) = 55.8%** | **P(value < share price of €1,653) = 90.5%** |
+| Deterministic / central value | €33,973 | €1,274 |
+| Monte Carlo mean (1,000,000 iterations) | −€15,688 | €1,247 |
+| P5 / P95 | −€208,948 / €184,174 | €848 / €1,752 |
+| Probability of the adverse outcome | **P(NPV < 0) = 55.8%** | **P(value < share price of €1,653) = 91.6%** |
 
 - **Investment project.** The base case shows a positive NPV, but once the inputs follow justified
   distributions (downside-skewed price, capacity cap, correlated demand) the mean NPV turns negative: in
   expectation the project does not cover its cost of capital.
-- **ASML.** In a three-stage DCF with scenario-weighted revenue regimes, the share price sits in the right
-  tail of the distribution. A reverse DCF shows it is consistent with an AI super-cycle: about €106bn of
-  revenue in 2030 (company range: €44–60bn) or a WACC of about 7.1%.
+- **ASML.** In a three-stage DCF built from sourced assumptions (SEMI market forecasts, analyst consensus,
+  technology roadmap), the share price sits in the right tail of the distribution. Yet ASML trades at
+  31.7x its 2027 consensus EPS, in line with its peers (median 32.7x): the whole sector is priced for a
+  long AI cycle. A reverse DCF shows the price needs €97bn of revenue in 2030, high growth until 2065, or
+  a WACC of 7.3%.
 - **Validation.** The Python implementation matches the Excel model within sampling error on every
   statistic tested (all z-scores below 2).
 
@@ -76,46 +78,53 @@ P(NPV < 0) stays below 2 combined standard errors (at most 1.5). Details are in
 
 ASML is the sole supplier of EUV lithography systems. In 2025 it reported €32.7bn of sales and a 52.8%
 gross margin, and in July 2026 it raised its 2026 guidance to €43–45bn. The same Monte Carlo engine
-drives a three-stage DCF built from the 2025 annual report (US GAAP): an explicit forecast for 2026–2030,
-a fade period for 2031–2040 in which growth converges to its perpetual rate, and a terminal value by the
-value-driver formula, NOPAT × (1 − g / RONIC) / (WACC − g). Eight drivers are uncertain:
+drives a three-stage DCF built from the 2025 annual report (US GAAP): an explicit forecast for 2026–2030
+(2026 at the guidance, 2027 at the analyst consensus), a high-growth period of simulated length, and a
+terminal value in 2050 by the value-driver formula, NOPAT × (1 − g / RONIC) / (WACC − g). Cash flows are
+discounted at mid-year. Ten drivers are uncertain:
 
-- revenue in 2030, as a weighted mixture of three regimes (downturn 20%, base 55%, AI super-cycle 25%);
-- gross margin in 2030;
-- R&D and SG&A as a share of sales;
-- revenue growth in 2031, fading to 2040;
+- the wafer fab equipment (WFE) market in 2030, as a weighted mixture of three regimes (downturn 20%, base
+  55%, AI super-cycle 25%) anchored on SEMI's forecasts;
+- ASML's revenue per $ of WFE, the lithography intensity of chip making (29% in 2024, 35% in 2026);
+  revenue 2030 = WFE × share ÷ EUR/USD;
+- gross margin in 2030, and R&D and SG&A as a share of sales;
+- revenue growth in 2031, and the year in which the technology lead stops driving above-average growth
+  (2036 / 2042 / 2050: High-NA, then Hyper-NA);
 - perpetual growth;
 - the risk-free rate, β and the equity risk premium, which build the WACC (Rf + β × ERP).
 
-Revenue and gross margin are linked through a Gaussian copula. Net cash and non-operating assets come
-from the 31 December 2025 balance sheet; the value per share is rolled forward to the share-price date
-(close of 2 October 2026, €1,653), net of dividends paid.
+The WFE market and the gross margin are linked through a Gaussian copula. Net cash and non-operating
+assets come from the 31 December 2025 balance sheet; the value per share is rolled forward to the
+share-price date (close of 2 October 2026, €1,653), net of dividends paid. The DCF is then cross-checked
+against peer multiples (Applied Materials, Lam Research, KLA) and analyst price targets.
 
 | Result (1,000,000 iterations) | Value |
 | --- | --- |
-| Value per share, central scenario | €1,210 |
-| P5 / P50 / P95 | €766 / €1,168 / €1,796 |
-| **P(intrinsic value < share price)** | **90.5%** (77.8% with a 20x exit multiple as terminal value) |
-| P(value < price) in the AI super-cycle regime | 68.8% |
-| 2030 revenue implied by the share price (reverse DCF) | €106bn (company range: €44–60bn) |
-| WACC implied by the share price | 7.1% (model: 8.7%) |
+| Value per share, central scenario | €1,274 |
+| P5 / P50 / P95 | €848 / €1,216 / €1,752 |
+| **P(intrinsic value < share price)** | **91.6%** (84.7% with a 20x exit multiple as terminal value) |
+| P(value < price) in the AI super-cycle regime | 78.4% |
+| Peer forward P/E × 2027 consensus EPS (lowest / median / highest peer) | €1,474 / €1,706 / €1,826 |
+| What the price implies (reverse DCF, one driver at a time) | €97bn of revenue in 2030, high growth until 2065, or a 7.3% WACC |
 
 ![ASML valuation](results/asml_valuation.png)
+
+![Football field](results/asml_football_field.png)
 
 The size of the 2030 market dominates the tornado chart, followed by growth after 2030 and the
 components of the cost of capital. A first version of the model (10-year DCF, Gordon growth on the 2035
 FCF) gave P(value < price) = 99.1%: a model that disagrees with the market in 99% of its scenarios is more
-likely to be too narrow than the market is to be wrong. Its terminal value implied that ASML would be a
-mature company by 2035. The report walks through the changes step by step, with the full assumptions,
-sources and limitations: [docs/ASML_REPORT.md](docs/ASML_REPORT.md).
+likely to be too narrow than the market is to be wrong. The report walks through each revision and its
+effect, with the full assumptions, sources and limitations: [docs/ASML_REPORT.md](docs/ASML_REPORT.md).
 
 ## Dashboard
 
 Every assumption can be edited, along with the number of iterations, the seed and ρ. Each page shows the
 statistics with their standard errors, the distribution of outcomes, a tornado chart and a CSV export.
 The investment-project page adds the cumulative probability curve and the achieved-correlation check;
-the ASML page adds results by revenue regime, a choice of terminal-value method, a reverse DCF, a
-comparison with the first version of the model and the central-scenario cash flows.
+the ASML page adds results by market regime, a choice of terminal-value method, a reverse DCF, a football
+field against peer multiples and analyst targets, a comparison with earlier versions of the model and the
+central-scenario cash flows.
 
 ## Project structure
 
@@ -128,12 +137,12 @@ src/mc_valuation/
     simulation.py     vectorised simulations (no loop over iterations)
     summary.py        Mean, SD, P5, P50, P95, P(NPV < 0) and standard errors
     validation.py     Excel reference results and statistical Python-vs-Excel tests
-    asml/             sourced assumptions, three-stage DCF, simulation, tornado, reverse DCF
+    asml/             sourced assumptions, three-stage DCF, simulation, tornado, reverse DCF, peer multiples
 scripts/run_validation.py   validation tables and charts (results/)
 scripts/run_asml.py         ASML valuation results and chart
 Investment_project_NPV.py   dashboard, investment-project page
 pages/ASML_valuation.py     dashboard, ASML page
-tests/                      pytest suite (42 tests)
+tests/                      pytest suite (49 tests)
 docs/                       validation findings, ASML report, code walkthrough
 excel/                      Excel reference model
 ```
@@ -145,7 +154,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-pytest                                    # 42 tests, including base-case NPV = €33,973.09
+pytest                                    # 49 tests, including base-case NPV = €33,973.09
 python scripts/run_validation.py          # Excel vs Python at 5,000 and 1,000,000 iterations
 python scripts/run_asml.py                # ASML Monte Carlo valuation
 streamlit run Investment_project_NPV.py   # dashboard ("ASML valuation" page in the sidebar)

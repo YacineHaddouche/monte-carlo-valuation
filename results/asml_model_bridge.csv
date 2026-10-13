@@ -2,5 +2,9 @@ Step,Value per share,Change
 "First version: 10-year DCF, Gordon growth on the 2035 FCF, WACC 9.0%",1068.3097337120635,
 Fade period extended to 2040 (three-stage DCF),1157.8079184110368,89.49818469897332
 Terminal value by the value-driver formula (RONIC 40%),1150.3276929619453,-7.480225449091449
-WACC built from Rf + β × ERP: 8.70%,1209.9466174875404,59.61892452559505
-Current central drivers,1209.9466174875404,0.0
+Second version: WACC built from Rf + β × ERP (8.70%),1209.9466174875404,59.61892452559505
+Mid-year discounting,1260.4713659904564,50.524748502916054
+2027 revenue at the analyst consensus (€54.7bn),1267.3978808096658,6.9265148192093875
+"High-growth period to 2042 (simulated end year, mode)",1309.2934092378139,41.895528428148054
+Revenue 2030 from WFE × ASML share (€72.7bn),1273.7039441163306,-35.58946512148327
+"Current model, central drivers",1273.7039441163306,0.0

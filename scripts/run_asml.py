@@ -22,7 +22,13 @@ from mc_valuation.asml.assumptions import (
     REVENUE_MARGIN_CORRELATION,
     TERMINAL_METHODS,
 )
-from mc_valuation.asml.model import cost_of_capital, free_cash_flows
+from mc_valuation.asml.comparables import (
+    ASML_EPS_2026_CONSENSUS,
+    ASML_EPS_2027_CONSENSUS,
+    football_field,
+    peer_table,
+)
+from mc_valuation.asml.model import cost_of_capital, free_cash_flows, revenue_2030_from_market
 from mc_valuation.asml.simulation import (
     central_value,
     central_values,
@@ -50,8 +56,11 @@ def section(title: str) -> None:
 def central_scenario() -> None:
     section("Central scenario (each driver at its mode or mean)")
     center = central_values()
-    flows = free_cash_flows(center["revenue_2030"], center["gross_margin_2030"], center["opex_ratio"],
-                            center["growth_2031"], center["terminal_growth"])
+    revenue_2030 = revenue_2030_from_market(center["wfe_2030"], center["asml_wfe_share"], ASML_MARKET.eur_usd)
+    print(f"Revenue 2030 = ${center['wfe_2030'] / 1e9:,.0f}bn WFE × {center['asml_wfe_share']:.0%} ÷ "
+          f"{ASML_MARKET.eur_usd:.2f} = €{revenue_2030 / 1e9:,.1f}bn")
+    flows = free_cash_flows(revenue_2030, center["gross_margin_2030"], center["opex_ratio"],
+                            center["growth_2031"], center["terminal_growth"], center["growth_end_year"])
     table = pd.DataFrame({key: values / 1e9 for key, values in flows.items() if key != "gross_margin"})
     table.insert(1, "gross margin", flows["gross_margin"])
     table.index = [str(year) for year in range(2026, 2026 + len(table))]
@@ -62,6 +71,9 @@ def central_scenario() -> None:
     wacc = float(cost_of_capital(center["risk_free"], center["beta"], center["equity_premium"]))
     print(f"Central WACC: {wacc:.2%}")
     print(f"Value per share, central scenario: €{central_value():,.0f} (share price: €{ASML_MARKET.share_price:,.2f})")
+    eps = flows["nopat"][:2] / ASML_MARKET.shares_outstanding
+    print(f"NOPAT per share 2026 / 2027: €{eps[0]:,.1f} / €{eps[1]:,.1f} "
+          f"(consensus EPS: €{ASML_EPS_2026_CONSENSUS:,.2f} / €{ASML_EPS_2027_CONSENSUS:,.2f})")
 
 
 def simulation() -> pd.DataFrame:
@@ -70,30 +82,52 @@ def simulation() -> pd.DataFrame:
     stats = summarize_valuation(results["value_per_share"], ASML_MARKET.share_price)
     print(stats.to_string())
     stats.to_csv(RESULTS_DIR / "asml_summary.csv")
-    print("\nWACC and terminal value / next-year NOPAT (value-driver formula):")
-    print(results[["wacc", "terminal_multiple"]].quantile([0.05, 0.5, 0.95]).to_string())
+    print("\nRevenue 2030, end of the high-growth period, WACC and terminal value / next-year NOPAT:")
+    print(results[["revenue_2030", "growth_end_year", "wacc", "terminal_multiple"]]
+          .quantile([0.05, 0.5, 0.95]).to_string())
     return results
 
 
 def regimes() -> None:
-    section("Simulation within each 2030 revenue regime")
+    section("Simulation within each 2030 WFE market regime")
     table = regime_table(ITERATIONS, DEFAULT_SEED, REVENUE_MARGIN_CORRELATION)
     print(table.to_string(index=False))
     table.to_csv(RESULTS_DIR / "asml_regimes.csv", index=False)
 
 
-def terminal_methods() -> None:
+def terminal_methods(results: pd.DataFrame) -> pd.DataFrame:
+    """Reruns the simulation with an exit-multiple terminal value; returns those scenarios."""
     section("Terminal-value cross-check")
-    rows = {}
+    rows, exit_results = {}, None
     for method in ("value_driver", "exit_multiple"):
         operations = replace(ASML_OPERATIONS, terminal_method=method)
-        values = simulate_asml(ITERATIONS, DEFAULT_SEED, REVENUE_MARGIN_CORRELATION, operations=operations)
-        stats = summarize_valuation(values["value_per_share"], ASML_MARKET.share_price)
+        if method == "value_driver":
+            method_results = results
+        else:
+            method_results = exit_results = simulate_asml(ITERATIONS, DEFAULT_SEED, REVENUE_MARGIN_CORRELATION,
+                                                          operations=operations)
+        stats = summarize_valuation(method_results["value_per_share"], ASML_MARKET.share_price)
         rows[TERMINAL_METHODS[method]] = {"Value, central scenario": central_value(operations=operations),
                                           **stats[["Mean value per share", "P5", "P50", "P95", "P(value < price)"]]}
     table = pd.DataFrame(rows)
     print(table.to_string())
     table.to_csv(RESULTS_DIR / "asml_terminal_methods.csv")
+    return exit_results
+
+
+def relative_valuation(results: pd.DataFrame, exit_results: pd.DataFrame) -> pd.DataFrame:
+    section("Relative valuation: peer multiples (12 October 2026 close) and analyst targets")
+    peers = peer_table()
+    print(peers.to_string())
+    peers.to_csv(RESULTS_DIR / "asml_peers.csv")
+    center = central_values()
+    cost_of_equity = float(cost_of_capital(center["risk_free"], center["beta"], center["equity_premium"]))
+    table = football_field(results["value_per_share"].to_numpy(), exit_results["value_per_share"].to_numpy(),
+                           cost_of_equity)
+    print("\nFootball field, € per share:")
+    print(table.to_string())
+    table.to_csv(RESULTS_DIR / "asml_football_field.csv")
+    return table
 
 
 def bridge() -> None:
@@ -126,6 +160,9 @@ def sensitivities() -> pd.DataFrame:
     print(f"Implied revenue 2030: €{implied_value('revenue_2030', 40e9, 300e9) / 1e9:,.0f}bn")
     print(f"Implied revenue growth in 2031: {implied_value('growth_2031', -0.05, 0.60):.1%}")
     print(f"Implied WACC: {implied_value('wacc', 0.04, 0.15):.2%}")
+    long_horizon = replace(ASML_OPERATIONS, horizon_years=100)  # room for very long high-growth periods
+    print(f"Implied end of the high-growth period: "
+          f"{implied_value('growth_end_year', 2031, 2124, operations=long_horizon):.0f}")
     return table
 
 
@@ -188,6 +225,32 @@ def plot(results: pd.DataFrame, tornado: pd.DataFrame) -> None:
     print(f"\nChart saved to {RESULTS_DIR / 'asml_valuation.png'}")
 
 
+def plot_football_field(table: pd.DataFrame) -> None:
+    """One bar per method from its low to its high value, a tick at its central value, the price as a line."""
+    price = ASML_MARKET.share_price
+    ordered = table.iloc[::-1]
+    fig, ax = plt.subplots(figsize=(9, 3.6))
+    ax.barh(ordered.index, ordered["High"] - ordered["Low"], left=ordered["Low"], height=0.5, color=BLUE)
+    ax.scatter(ordered["Central"], ordered.index, marker="|", s=300, color=INK, zorder=3)
+    for y, (low, central, high) in enumerate(ordered[["Low", "Central", "High"]].to_numpy()):
+        ax.text(low, y, f"€{low:,.0f} ", ha="right", va="center", fontsize=8, color=MUTED)
+        ax.text(high, y, f" €{high:,.0f}", ha="left", va="center", fontsize=8, color=MUTED)
+        ax.text(central, y + 0.32, f"€{central:,.0f}", ha="center", va="bottom", fontsize=8, color=INK)
+    ax.axvline(price, color=RED, linewidth=1.2)
+    ax.set_ylim(-0.9, len(ordered) - 0.4)
+    ax.text(price, -0.75, f" share price €{price:,.0f}", color=RED, fontsize=8)
+    ax.set_xlim(table["Low"].min() * 0.8, table["High"].max() * 1.1)
+    ax.set_title("ASML value per share by method: low – high, tick = central", loc="left", fontsize=10, color=INK)
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f"€{x:,.0f}"))
+    ax.grid(axis="x", color=GRID, linewidth=0.6)
+    style_axis(ax)
+    ax.tick_params(axis="y", colors=INK, labelsize=8)
+    fig.tight_layout()
+    fig.savefig(RESULTS_DIR / "asml_football_field.png", dpi=150)
+    plt.close(fig)
+    print(f"Chart saved to {RESULTS_DIR / 'asml_football_field.png'}")
+
+
 def main() -> None:
     RESULTS_DIR.mkdir(exist_ok=True)
     central_scenario()
@@ -195,9 +258,11 @@ def main() -> None:
     results = simulation()
     regimes()
     correlation_effect()
-    terminal_methods()
+    exit_results = terminal_methods(results)
+    field = relative_valuation(results, exit_results)
     tornado = sensitivities()
     plot(results, tornado)
+    plot_football_field(field)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
 """Vectorised three-stage ASML DCF: each driver is an array of n scenarios, each flow an (n, years) matrix.
 
-Convention: Year 0 = 31 December 2025 (latest annual balance sheet), Year 1 = 2026 … Year 15 = 2040,
-flows discounted at year end. Stage 1 (2026–2030): explicit forecast up to the 2030 drivers. Stage 2
-(2031–2040): growth fades to the perpetual rate. Stage 3: terminal value at the end of 2040. The value per
-share is then rolled forward to the share-price date.
+Convention: Year 0 = 31 December 2025 (latest annual balance sheet), Year 1 = 2026 … Year 25 = 2050,
+flows discounted at mid-year. Stage 1 (2026–2030): explicit forecast up to the 2030 drivers. Stage 2
+(from 2031): growth fades to the perpetual rate by a simulated end year, then stays there. Stage 3:
+terminal value at the end of 2050. The value per share is then rolled forward to the share-price date.
 """
 
 import numpy as np
@@ -22,21 +22,45 @@ def cost_of_capital(risk_free: ArrayLike, beta: ArrayLike, equity_premium: Array
     return np.asarray(risk_free, dtype=float) + np.asarray(beta, dtype=float) * np.asarray(equity_premium, dtype=float)
 
 
+def revenue_2030_from_market(wfe_2030: ArrayLike, asml_wfe_share: ArrayLike, eur_usd: float) -> np.ndarray:
+    """Revenue 2030 in € = WFE market in $ × ASML revenue per $ of WFE ÷ EUR/USD ($ per €)."""
+    return np.asarray(wfe_2030, dtype=float) * np.asarray(asml_wfe_share, dtype=float) / eur_usd
+
+
+def fade_weights(growth_end_year: ArrayLike, operations: OperatingAssumptions = ASML_OPERATIONS) -> np.ndarray:
+    """Share of the 2031 extra growth still present each year from 2031: 1 in 2031, then down to 0.
+
+    With an end year of 2040 (a 10-year fade): 1, 0.9, …, 0.1 over 2031–2040, then 0 from 2041. The end year
+    can be fractional: one draw of 2042.6 gives a fade of 12.6 years.
+    """
+    fade_length = _column(growth_end_year) - (2025 + operations.years_to_target)  # years after 2030
+    if np.any(fade_length <= 0):
+        raise ValueError("The high-growth period must end after 2030.")
+    years_after_target = np.arange(1, operations.horizon_years - operations.years_to_target + 1)  # 1 = 2031
+    return np.clip(1 - (years_after_target - 1) / fade_length, 0.0, 1.0)
+
+
 def revenue_path(revenue_2030: ArrayLike, growth_2031: ArrayLike, terminal_growth: ArrayLike,
-                 operations: OperatingAssumptions = ASML_OPERATIONS) -> np.ndarray:
+                 growth_end_year: ArrayLike, operations: OperatingAssumptions = ASML_OPERATIONS) -> np.ndarray:
     """Revenue over the explicit horizon.
 
-    2026 = guidance; 2026 → 2030 = constant growth up to the 2030 driver; from 2031 = growth starting at the
-    2031 driver and fading linearly towards the perpetual rate by the last explicit year.
+    2026 = guidance; 2027 = analyst consensus (if set); then constant growth up to the 2030 driver. From 2031,
+    growth starts at the 2031 driver and fades linearly to the perpetual rate by the end year.
     """
+    terminal, growth_start, end_year = _column(terminal_growth), _column(growth_2031), _column(growth_end_year)
     target = _column(revenue_2030)
-    step = np.arange(operations.years_to_target) / (operations.years_to_target - 1)  # 0, ¼, ½, ¾, 1
-    early = operations.revenue_first_year * (target / operations.revenue_first_year) ** step
+    target = np.broadcast_to(target, np.broadcast_shapes(target.shape, terminal.shape, growth_start.shape,
+                                                         end_year.shape))  # one row per scenario
+    if operations.revenue_second_year is None:
+        start, first_years = operations.revenue_first_year, np.empty(target.shape[:-1] + (0,))
+    else:  # 2026 guidance, then constant growth from the 2027 consensus
+        start = operations.revenue_second_year
+        first_years = np.broadcast_to(operations.revenue_first_year, target.shape)
+    steps = operations.years_to_target - first_years.shape[-1]
+    step = np.arange(steps) / (steps - 1)  # 0, ⅓, ⅔, 1 from 2027 (0, ¼, ½, ¾, 1 from 2026)
+    early = np.concatenate([first_years, start * (target / start) ** step], axis=-1)
 
-    late_years = operations.horizon_years - operations.years_to_target
-    fade = (late_years - np.arange(late_years)) / late_years  # 1, 0.9, …, 0.1 over 2031–2040
-    terminal = _column(terminal_growth)
-    growth = terminal + (_column(growth_2031) - terminal) * fade
+    growth = terminal + (growth_start - terminal) * fade_weights(growth_end_year, operations)
     late = target * np.cumprod(1 + growth, axis=-1)
     return np.concatenate([early, late], axis=-1)
 
@@ -54,10 +78,11 @@ def free_cash_flows(
     opex_ratio: ArrayLike,
     growth_2031: ArrayLike,
     terminal_growth: ArrayLike,
+    growth_end_year: ArrayLike,
     operations: OperatingAssumptions = ASML_OPERATIONS,
 ) -> dict[str, np.ndarray]:
     """Projects flows over the explicit horizon: shape (n, years) for n scenarios, (years,) for a single one."""
-    revenue = revenue_path(revenue_2030, growth_2031, terminal_growth, operations)
+    revenue = revenue_path(revenue_2030, growth_2031, terminal_growth, growth_end_year, operations)
     gross_margin = ramp(operations.gross_margin_first_year, gross_margin_2030, operations)
     opex = ramp(operations.opex_ratio_first_year, opex_ratio, operations)
 
@@ -104,12 +129,17 @@ def terminal_value(flows: dict[str, np.ndarray], wacc: ArrayLike, terminal_growt
     raise ValueError(f"Unknown terminal-value method: {operations.terminal_method}")
 
 
-def enterprise_value(fcf: np.ndarray, terminal: ArrayLike, wacc: ArrayLike) -> np.ndarray:
-    """Present value of the explicit FCFs + present value of the terminal value."""
+def enterprise_value(fcf: np.ndarray, terminal: ArrayLike, wacc: ArrayLike, mid_year: bool = False) -> np.ndarray:
+    """Present value of the explicit FCFs + present value of the terminal value.
+
+    With `mid_year`, every flow (terminal value included) is assumed to arrive half a year earlier, so the
+    end-of-year value is multiplied by (1 + WACC)^0.5.
+    """
     wacc = _column(wacc)
     years = np.arange(1, fcf.shape[-1] + 1)
     discount_factors = 1 / (1 + wacc) ** years
-    return (fcf * discount_factors).sum(axis=-1) + np.asarray(terminal, dtype=float) * discount_factors[..., -1]
+    value = (fcf * discount_factors).sum(axis=-1) + np.asarray(terminal, dtype=float) * discount_factors[..., -1]
+    return value * (1 + wacc[..., 0]) ** 0.5 if mid_year else value
 
 
 def value_per_share(
@@ -118,6 +148,7 @@ def value_per_share(
     opex_ratio: ArrayLike,
     growth_2031: ArrayLike,
     terminal_growth: ArrayLike,
+    growth_end_year: ArrayLike,
     wacc: ArrayLike,
     operations: OperatingAssumptions = ASML_OPERATIONS,
     market: MarketData = ASML_MARKET,
@@ -127,9 +158,11 @@ def value_per_share(
     Equity value at 31 December 2025 = Enterprise Value + net cash + non-operating assets. Per share, it is
     rolled forward to the share-price date at the cost of capital, minus the dividends paid in between.
     """
-    flows = free_cash_flows(revenue_2030, gross_margin_2030, opex_ratio, growth_2031, terminal_growth, operations)
+    flows = free_cash_flows(revenue_2030, gross_margin_2030, opex_ratio, growth_2031, terminal_growth,
+                            growth_end_year, operations)
     terminal = terminal_value(flows, wacc, terminal_growth, operations)
-    equity_value = enterprise_value(flows["fcf"], terminal, wacc) + market.net_cash + market.non_operating_assets
+    equity_value = (enterprise_value(flows["fcf"], terminal, wacc, operations.mid_year_discounting)
+                    + market.net_cash + market.non_operating_assets)
     per_share_at_year_end = equity_value / market.shares_outstanding
     rolled_forward = (per_share_at_year_end * (1 + np.asarray(wacc, dtype=float)) ** market.years_since_balance_sheet
                       - market.dividends_paid_since)

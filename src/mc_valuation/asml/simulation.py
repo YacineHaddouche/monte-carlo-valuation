@@ -13,22 +13,26 @@ from mc_valuation.asml.assumptions import (
     ASML_MARKET,
     ASML_OPERATIONS,
     FIRST_VERSION,
+    SECOND_VERSION,
     MarketData,
     OperatingAssumptions,
     UncertainInputs,
 )
-from mc_valuation.asml.model import cost_of_capital, terminal_multiple, value_per_share
+from mc_valuation.asml.model import cost_of_capital, revenue_2030_from_market, terminal_multiple, value_per_share
 from mc_valuation.correlation import correlated_uniforms
 from mc_valuation.distributions import PertMixture, PertParams, mixture_ppf, normal_ppf, pert_ppf
 
 # Variable order in the correlation matrix.
-DRIVERS = ("revenue_2030", "gross_margin_2030", "opex_ratio", "growth_2031", "terminal_growth",
-           "risk_free", "beta", "equity_premium")
+DRIVERS = ("wfe_2030", "asml_wfe_share", "gross_margin_2030", "opex_ratio", "growth_2031", "growth_end_year",
+           "terminal_growth", "risk_free", "beta", "equity_premium")
 DRIVER_LABELS = {
+    "wfe_2030": "WFE market 2030",
+    "asml_wfe_share": "ASML revenue per $ of WFE",
     "revenue_2030": "Revenue 2030",
     "gross_margin_2030": "Gross margin 2030",
     "opex_ratio": "R&D + SG&A / sales",
-    "growth_2031": "Revenue growth 2031 (fading to 2040)",
+    "growth_2031": "Revenue growth 2031 (fading)",
+    "growth_end_year": "End of the high-growth period",
     "terminal_growth": "Perpetual growth",
     "risk_free": "Risk-free rate",
     "beta": "Beta",
@@ -38,9 +42,9 @@ DRIVER_LABELS = {
 
 
 def correlation_matrix(revenue_margin_correlation: float) -> np.ndarray:
-    """Only the Revenue–Gross margin pair is correlated; the other drivers are independent."""
+    """Only the WFE market–Gross margin pair is correlated; the other drivers are independent."""
     matrix = np.eye(len(DRIVERS))
-    i, j = DRIVERS.index("revenue_2030"), DRIVERS.index("gross_margin_2030")
+    i, j = DRIVERS.index("wfe_2030"), DRIVERS.index("gross_margin_2030")
     matrix[i, j] = matrix[j, i] = revenue_margin_correlation
     return matrix
 
@@ -65,11 +69,17 @@ def value_scenarios(
     operations: OperatingAssumptions = ASML_OPERATIONS,
     market: MarketData = ASML_MARKET,
 ) -> np.ndarray:
-    """Value per share from a set of drivers. A "wacc" entry overrides Rf + β × ERP (used by the reverse DCF)."""
+    """Value per share from a set of drivers.
+
+    A "wacc" entry overrides Rf + β × ERP, and a "revenue_2030" entry overrides WFE × ASML share ÷ EUR/USD
+    (used by the reverse DCF and by the earlier versions of the model).
+    """
     wacc = drivers["wacc"] if "wacc" in drivers else cost_of_capital(
         drivers["risk_free"], drivers["beta"], drivers["equity_premium"])
-    return value_per_share(drivers["revenue_2030"], drivers["gross_margin_2030"], drivers["opex_ratio"],
-                           drivers["growth_2031"], drivers["terminal_growth"], wacc, operations, market)
+    revenue_2030 = drivers["revenue_2030"] if "revenue_2030" in drivers else revenue_2030_from_market(
+        drivers["wfe_2030"], drivers["asml_wfe_share"], market.eur_usd)
+    return value_per_share(revenue_2030, drivers["gross_margin_2030"], drivers["opex_ratio"], drivers["growth_2031"],
+                           drivers["terminal_growth"], drivers["growth_end_year"], wacc, operations, market)
 
 
 def central_value(
@@ -89,10 +99,11 @@ def simulate_asml(
     operations: OperatingAssumptions = ASML_OPERATIONS,
     market: MarketData = ASML_MARKET,
 ) -> pd.DataFrame:
-    """Draws the 8 drivers through a Gaussian copula and values each scenario per share."""
+    """Draws the 10 drivers through a Gaussian copula and values each scenario per share."""
     rng = np.random.default_rng(seed)
     uniforms = correlated_uniforms(correlation_matrix(revenue_margin_correlation), iterations, rng)
     results = pd.DataFrame({name: inverse_distribution(name, uniforms[:, k], inputs) for k, name in enumerate(DRIVERS)})
+    results["revenue_2030"] = revenue_2030_from_market(results["wfe_2030"], results["asml_wfe_share"], market.eur_usd)
     results["wacc"] = cost_of_capital(results["risk_free"], results["beta"], results["equity_premium"])
     results["terminal_multiple"] = terminal_multiple(results["wacc"], results["terminal_growth"], operations)
     results["value_per_share"] = value_scenarios(results, operations, market)
@@ -128,15 +139,17 @@ def regime_table(
     operations: OperatingAssumptions = ASML_OPERATIONS,
     market: MarketData = ASML_MARKET,
 ) -> pd.DataFrame:
-    """Simulation run separately within each 2030 revenue regime (all other drivers unchanged)."""
-    mixture = inputs.revenue_2030
+    """Simulation run separately within each 2030 WFE market regime (all other drivers unchanged)."""
+    mixture = inputs.wfe_2030
     rows = []
     for name, weight, component in zip(mixture.names, mixture.weights, mixture.components):
-        single = replace(inputs, revenue_2030=PertMixture((component,), (1.0,), (name,)))
-        values = simulate_asml(iterations, seed, revenue_margin_correlation, single, operations, market)["value_per_share"]
+        single = replace(inputs, wfe_2030=PertMixture((component,), (1.0,), (name,)))
+        results = simulate_asml(iterations, seed, revenue_margin_correlation, single, operations, market)
+        values = results["value_per_share"]
         rows.append({"Regime": name, "Probability": weight,
-                     "Revenue 2030 (€bn)": f"{component.minimum / 1e9:.0f} / {component.mode / 1e9:.0f} / "
-                                           f"{component.maximum / 1e9:.0f}",
+                     "WFE 2030 ($bn)": f"{component.minimum / 1e9:.0f} / {component.mode / 1e9:.0f} / "
+                                       f"{component.maximum / 1e9:.0f}",
+                     "Mean revenue 2030 (€bn)": results["revenue_2030"].mean() / 1e9,
                      "Mean value per share": values.mean(), "P(value < price)": (values < market.share_price).mean()})
     return pd.DataFrame(rows)
 
@@ -185,18 +198,30 @@ def model_bridge(
     market: MarketData = ASML_MARKET,
 ) -> pd.DataFrame:
     """Central value per share, from the first version of the model to the current one, one change at a time."""
-    first = FIRST_VERSION["operations"]
-    old = FIRST_VERSION["central_drivers"]
+    first_ops, first = FIRST_VERSION["operations"], FIRST_VERSION["central_drivers"]
+    second_ops, second = SECOND_VERSION["operations"], SECOND_VERSION["central_drivers"]
     center = central_values(inputs)
     current_wacc = float(cost_of_capital(center["risk_free"], center["beta"], center["equity_premium"]))
+    current_revenue = float(revenue_2030_from_market(center["wfe_2030"], center["asml_wfe_share"], market.eur_usd))
+    value_driver_15y = replace(second_ops, terminal_method="value_driver")
+    mid_year = replace(second_ops, mid_year_discounting=True)
+    anchored = replace(mid_year, revenue_second_year=operations.revenue_second_year)
+    long_horizon = replace(anchored, horizon_years=operations.horizon_years)
     steps = [
-        ("First version: 10-year DCF, Gordon growth on the 2035 FCF, WACC 9.0%", old, first),
-        ("Fade period extended to 2040 (three-stage DCF)", old, replace(first, horizon_years=operations.horizon_years)),
-        (f"Terminal value by the value-driver formula (RONIC {operations.terminal_ronic:.0%})", old,
-         replace(operations, terminal_method="value_driver")),
-        (f"WACC built from Rf + β × ERP: {current_wacc:.2%}", {**old, "wacc": current_wacc},
-         replace(operations, terminal_method="value_driver")),
-        ("Current central drivers", {**center, "wacc": current_wacc}, operations),
+        ("First version: 10-year DCF, Gordon growth on the 2035 FCF, WACC 9.0%", first, first_ops),
+        ("Fade period extended to 2040 (three-stage DCF)", {**first, "growth_end_year": 2040},
+         replace(first_ops, horizon_years=15)),
+        (f"Terminal value by the value-driver formula (RONIC {operations.terminal_ronic:.0%})",
+         {**first, "growth_end_year": 2040}, value_driver_15y),
+        ("Second version: WACC built from Rf + β × ERP (8.70%)", second, second_ops),
+        ("Mid-year discounting", second, mid_year),
+        (f"2027 revenue at the analyst consensus (€{(operations.revenue_second_year or 0) / 1e9:.1f}bn)", second,
+         anchored),
+        (f"High-growth period to {center['growth_end_year']:.0f} (simulated end year, mode)",
+         {**second, "growth_end_year": center["growth_end_year"]}, long_horizon),
+        (f"Revenue 2030 from WFE × ASML share (€{current_revenue / 1e9:.1f}bn)",
+         {**second, "growth_end_year": center["growth_end_year"], "revenue_2030": current_revenue}, long_horizon),
+        ("Current model, central drivers", {**center, "wacc": current_wacc}, operations),
     ]
     rows, previous = [], None
     for label, drivers, step_operations in steps:

@@ -14,6 +14,7 @@ from mc_valuation.asml.assumptions import (
     ASML_OPERATIONS,
     FIRST_VERSION,
     SECOND_VERSION,
+    THIRD_VERSION,
     MarketData,
     OperatingAssumptions,
     UncertainInputs,
@@ -200,32 +201,52 @@ def model_bridge(
     """Central value per share, from the first version of the model to the current one, one change at a time."""
     first_ops, first = FIRST_VERSION["operations"], FIRST_VERSION["central_drivers"]
     second_ops, second = SECOND_VERSION["operations"], SECOND_VERSION["central_drivers"]
+    third_ops, third = THIRD_VERSION["operations"], THIRD_VERSION["central_drivers"]
+    old_market = THIRD_VERSION["market"]  # 2 October 2026 share-price date, same for the first three versions
     center = central_values(inputs)
     current_wacc = float(cost_of_capital(center["risk_free"], center["beta"], center["equity_premium"]))
-    current_revenue = float(revenue_2030_from_market(center["wfe_2030"], center["asml_wfe_share"], market.eur_usd))
-    value_driver_15y = replace(second_ops, terminal_method="value_driver")
+    third_revenue = float(revenue_2030_from_market(third["wfe_2030"], third["asml_wfe_share"], old_market.eur_usd))
+
     mid_year = replace(second_ops, mid_year_discounting=True)
-    anchored = replace(mid_year, revenue_second_year=operations.revenue_second_year)
-    long_horizon = replace(anchored, horizon_years=operations.horizon_years)
+    anchored = replace(mid_year, revenue_second_year=third_ops.revenue_second_year)
+    long_horizon = replace(anchored, horizon_years=third_ops.horizon_years)
+    q3_market = replace(old_market, years_since_balance_sheet=market.years_since_balance_sheet,
+                        dividends_paid_since=market.dividends_paid_since)
+    q3_guidance = replace(third_ops, revenue_first_year=operations.revenue_first_year,
+                          gross_margin_first_year=operations.gross_margin_first_year,
+                          opex_ratio_first_year=operations.opex_ratio_first_year)
+    q3_consensus = replace(q3_guidance, revenue_second_year=operations.revenue_second_year)
+    q3_opex = {**third, "opex_ratio": center["opex_ratio"]}
+    q3_wacc = {**q3_opex, "wacc": current_wacc}
     steps = [
-        ("First version: 10-year DCF, Gordon growth on the 2035 FCF, WACC 9.0%", first, first_ops),
+        ("First version: 10-year DCF, Gordon growth on the 2035 FCF, WACC 9.0%", first, first_ops, old_market),
         ("Fade period extended to 2040 (three-stage DCF)", {**first, "growth_end_year": 2040},
-         replace(first_ops, horizon_years=15)),
+         replace(first_ops, horizon_years=15), old_market),
         (f"Terminal value by the value-driver formula (RONIC {operations.terminal_ronic:.0%})",
-         {**first, "growth_end_year": 2040}, value_driver_15y),
-        ("Second version: WACC built from Rf + β × ERP (8.70%)", second, second_ops),
-        ("Mid-year discounting", second, mid_year),
-        (f"2027 revenue at the analyst consensus (€{(operations.revenue_second_year or 0) / 1e9:.1f}bn)", second,
-         anchored),
-        (f"High-growth period to {center['growth_end_year']:.0f} (simulated end year, mode)",
-         {**second, "growth_end_year": center["growth_end_year"]}, long_horizon),
-        (f"Revenue 2030 from WFE × ASML share (€{current_revenue / 1e9:.1f}bn)",
-         {**second, "growth_end_year": center["growth_end_year"], "revenue_2030": current_revenue}, long_horizon),
-        ("Current model, central drivers", {**center, "wacc": current_wacc}, operations),
+         {**first, "growth_end_year": 2040}, replace(second_ops, terminal_method="value_driver"), old_market),
+        ("Second version: WACC built from Rf + β × ERP (8.70%)", second, second_ops, old_market),
+        ("Mid-year discounting", second, mid_year, old_market),
+        (f"2027 revenue at the analyst consensus (€{third_ops.revenue_second_year / 1e9:.1f}bn)", second, anchored,
+         old_market),
+        (f"High-growth period to {third['growth_end_year']:.0f} (simulated end year, mode)",
+         {**second, "growth_end_year": third["growth_end_year"]}, long_horizon, old_market),
+        (f"Third version: revenue 2030 from WFE × ASML share (€{third_revenue / 1e9:.1f}bn)", third, third_ops,
+         old_market),
+        ("Q3 2026: roll-forward to 15 October 2026", third, third_ops, q3_market),
+        (f"Q3 2026: 2026 guidance (€{operations.revenue_first_year / 1e9:.1f}bn, gross margin "
+         f"{operations.gross_margin_first_year:.0%}, R&D + SG&A {operations.opex_ratio_first_year:.1%})",
+         third, q3_guidance, q3_market),
+        (f"Q3 2026: 2027 consensus (€{(operations.revenue_second_year or 0) / 1e9:.1f}bn)", third, q3_consensus,
+         q3_market),
+        (f"Q3 2026: R&D + SG&A at scale {center['opex_ratio']:.0%} (was {third['opex_ratio']:.0%})", q3_opex,
+         q3_consensus, q3_market),
+        (f"Q3 2026: Bund at {center['risk_free']:.1%} (WACC {current_wacc:.2%})", q3_wacc, q3_consensus, q3_market),
+        (f"Q3 2026: EUR/USD at {market.eur_usd:.2f} (revenue 2030 in €)", q3_wacc, q3_consensus, market),
+        ("Current model, central drivers", {**center, "wacc": current_wacc}, operations, market),
     ]
     rows, previous = [], None
-    for label, drivers, step_operations in steps:
-        value = float(value_scenarios(drivers, step_operations, market))
+    for label, drivers, step_operations, step_market in steps:
+        value = float(value_scenarios(drivers, step_operations, step_market))
         rows.append({"Step": label, "Value per share": value,
                      "Change": np.nan if previous is None else value - previous})
         previous = value

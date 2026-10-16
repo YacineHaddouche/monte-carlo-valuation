@@ -15,6 +15,7 @@ from mc_valuation.asml.assumptions import (
     FIRST_VERSION,
     REVENUE_MARGIN_CORRELATION,
     SECOND_VERSION,
+    THIRD_VERSION,
     TERMINAL_METHODS,
     MarketData,
     OperatingAssumptions,
@@ -90,8 +91,8 @@ st.title("ASML: value per share by Monte Carlo")
 st.caption(
     "Three-stage DCF (2026–2030 forecast, a high-growth period of simulated length, terminal value in 2050) with "
     "ten uncertain drivers drawn simultaneously (Gaussian copula). Revenue 2030 = wafer fab equipment (WFE) market × "
-    "ASML revenue per $ of WFE. Data: ASML Annual Report 2025 (US GAAP), Q2 2026 guidance, SEMI forecasts, analyst "
-    "consensus, Euronext close on 2 October 2026."
+    "ASML revenue per $ of WFE. Data: ASML Annual Report 2025 (US GAAP), Q3 2026 results and guidance, SEMI "
+    "forecasts, analyst consensus, Euronext close on 15 October 2026."
 )
 
 with st.sidebar:
@@ -296,8 +297,8 @@ with tab_relative:
     fig.update_xaxes(tickformat=",.0f")
     st.plotly_chart(fig, width="stretch")
     st.caption("DCFs: P5 / P50 / P95 of the simulation with each terminal-value method. Peers: lowest / median / highest forward P/E of Applied Materials, Lam Research and "
-               "KLA × ASML's 2027 consensus EPS (€52.22). Analyst targets: low / median / high, converted to € and "
-               "discounted back one year at the central cost of equity. Multiples at the 12 October 2026 close.")
+               "KLA × ASML's 2027 consensus EPS (€55.54). Analyst targets: low / median / high, converted to € and "
+               "discounted back one year at the central cost of equity. Multiples at the 15 October 2026 close.")
     st.dataframe(peer_table().style.format("{:.1f}x"), width="stretch")
 
 with tab_comparison:
@@ -309,6 +310,7 @@ with tab_comparison:
     comparison = pd.DataFrame({
         "First version (1,000,000 iterations)": [FIRST_VERSION["results"][key] for key in keys],
         "Second version (1,000,000 iterations)": [SECOND_VERSION["results"][key] for key in keys],
+        "Third version (1,000,000 iterations)": [THIRD_VERSION["results"][key] for key in keys],
         f"Current model ({iterations:,} iterations)": [center_value, stats["Mean value per share"], stats["P5"],
                                                        stats["P50"], stats["P95"], stats["P(value < price)"]],
     }, index=keys)
@@ -317,9 +319,11 @@ with tab_comparison:
         width="stretch")
     st.caption("The first version assumed ASML would be a mature company by 2035. The second extended the fade to "
                "2040, tied terminal reinvestment to the return on new capital, built the WACC from its components "
-               "and used three revenue regimes. The current model discounts at mid-year, anchors 2027 on the analyst "
-               "consensus, simulates how long the technology lead keeps growth high, and builds 2030 revenue from "
-               "the WFE market and ASML's share of it.")
+               "and used three revenue regimes. The third discounted at mid-year, anchored 2027 on the analyst "
+               "consensus, simulated how long the technology lead keeps growth high, and built 2030 revenue from "
+               "the WFE market and ASML's share of it. The current model updates the third with the Q3 2026 "
+               "results and the market data of 15 October 2026. The first three versions compare with the "
+               "2 October share price (€1,653), the current one with the 15 October price.")
 
 with tab_flows:
     flows = free_cash_flows(center_revenue, center["gross_margin_2030"], center["opex_ratio"],

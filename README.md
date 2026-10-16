@@ -13,19 +13,19 @@ edit every assumption and rerun the simulation in the browser.
 
 | | Investment project (NPV) | ASML (value per share) |
 | --- | --- | --- |
-| Deterministic / central value | €33,973 | €1,274 |
-| Monte Carlo mean (1,000,000 iterations) | −€15,688 | €1,247 |
-| P5 / P95 | −€208,948 / €184,174 | €848 / €1,752 |
-| Probability of the adverse outcome | **P(NPV < 0) = 55.8%** | **P(value < share price of €1,653) = 91.6%** |
+| Deterministic / central value | €33,973 | €1,428 |
+| Monte Carlo mean (1,000,000 iterations) | −€15,688 | €1,424 |
+| P5 / P95 | −€208,948 / €184,174 | €970 / €1,996 |
+| Probability of the adverse outcome | **P(NPV < 0) = 55.8%** | **P(value < share price of €1,464) = 59.5%** |
 
 - **Investment project.** The base case shows a positive NPV, but once the inputs follow justified
   distributions (downside-skewed price, capacity cap, correlated demand) the mean NPV turns negative: in
   expectation the project does not cover its cost of capital.
-- **ASML.** In a three-stage DCF built from sourced assumptions (SEMI market forecasts, analyst consensus,
-  technology roadmap), the share price sits in the right tail of the distribution. Yet ASML trades at
-  31.7x its 2027 consensus EPS, in line with its peers (median 32.7x): the whole sector is priced for a
-  long AI cycle. A reverse DCF shows the price needs €97bn of revenue in 2030, high growth until 2065, or
-  a WACC of 7.3%.
+- **ASML.** In a three-stage DCF built from sourced assumptions (Q3 2026 results, SEMI market forecasts,
+  analyst consensus, technology roadmap), the share price sits near the centre of the distribution. ASML
+  trades at 25.7x its 2027 consensus EPS, below its peers (median 29.3x). A reverse DCF shows the price
+  needs only slightly more than the central case: €77bn of revenue in 2030 (central €74.6bn) or a WACC of
+  8.36% (central 8.50%).
 - **Validation.** The Python implementation matches the Excel model within sampling error on every
   statistic tested (all z-scores below 2).
 
@@ -79,13 +79,13 @@ P(NPV < 0) stays below 2 combined standard errors (at most 1.5). Details are in
 ASML is the sole supplier of EUV lithography systems. In 2025 it reported €32.7bn of sales and a 52.8%
 gross margin, and in July 2026 it raised its 2026 guidance to €43–45bn. The same Monte Carlo engine
 drives a three-stage DCF built from the 2025 annual report (US GAAP): an explicit forecast for 2026–2030
-(2026 at the guidance, 2027 at the analyst consensus), a high-growth period of simulated length, and a
+(2026 from the Q3 2026 results and guidance, 2027 at the analyst consensus), a high-growth period of simulated length, and a
 terminal value in 2050 by the value-driver formula, NOPAT × (1 − g / RONIC) / (WACC − g). Cash flows are
 discounted at mid-year. Ten drivers are uncertain:
 
-- the wafer fab equipment (WFE) market in 2030, as a weighted mixture of three regimes (downturn 20%, base
-  55%, AI super-cycle 25%) anchored on SEMI's forecasts;
-- ASML's revenue per $ of WFE, the lithography intensity of chip making (29% in 2024, 35% in 2026);
+- the wafer fab equipment (WFE) market in 2030, as a weighted mixture of three regimes (downturn 15%, base
+  55%, AI super-cycle 30%) anchored on SEMI's forecasts;
+- ASML's revenue per $ of WFE, the lithography intensity of chip making (29% in 2024, 36% in 2026);
   revenue 2030 = WFE × share ÷ EUR/USD;
 - gross margin in 2030, and R&D and SG&A as a share of sales;
 - revenue growth in 2031, and the year in which the technology lead stops driving above-average growth
@@ -95,17 +95,17 @@ discounted at mid-year. Ten drivers are uncertain:
 
 The WFE market and the gross margin are linked through a Gaussian copula. Net cash and non-operating
 assets come from the 31 December 2025 balance sheet; the value per share is rolled forward to the
-share-price date (close of 2 October 2026, €1,653), net of dividends paid. The DCF is then cross-checked
+share-price date (close of 15 October 2026, €1,464.20), net of dividends paid. The DCF is then cross-checked
 against peer multiples (Applied Materials, Lam Research, KLA) and analyst price targets.
 
 | Result (1,000,000 iterations) | Value |
 | --- | --- |
-| Value per share, central scenario | €1,274 |
-| P5 / P50 / P95 | €848 / €1,216 / €1,752 |
-| **P(intrinsic value < share price)** | **91.6%** (84.7% with a 20x exit multiple as terminal value) |
-| P(value < price) in the AI super-cycle regime | 78.4% |
-| Peer forward P/E × 2027 consensus EPS (lowest / median / highest peer) | €1,474 / €1,706 / €1,826 |
-| What the price implies (reverse DCF, one driver at a time) | €97bn of revenue in 2030, high growth until 2065, or a 7.3% WACC |
+| Value per share, central scenario | €1,428 |
+| P5 / P50 / P95 | €970 / €1,388 / €1,996 |
+| **P(intrinsic value < share price)** | **59.5%** (45.3% with a 20x exit multiple as terminal value) |
+| P(value < price) in the AI super-cycle regime | 30.4% |
+| Peer forward P/E × 2027 consensus EPS (lowest / median / highest peer) | €1,356 / €1,626 / €1,782 |
+| What the price implies (reverse DCF, one driver at a time) | €77bn of revenue in 2030, high growth until 2043, or an 8.36% WACC |
 
 ![ASML valuation](results/asml_valuation.png)
 

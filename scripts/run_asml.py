@@ -116,7 +116,7 @@ def terminal_methods(results: pd.DataFrame) -> pd.DataFrame:
 
 
 def relative_valuation(results: pd.DataFrame, exit_results: pd.DataFrame) -> pd.DataFrame:
-    section("Relative valuation: peer multiples (12 October 2026 close) and analyst targets")
+    section("Relative valuation: peer multiples (15 October 2026 close) and analyst targets")
     peers = peer_table()
     print(peers.to_string())
     peers.to_csv(RESULTS_DIR / "asml_peers.csv")

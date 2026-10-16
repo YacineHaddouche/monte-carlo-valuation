@@ -5,7 +5,14 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from mc_valuation.asml.assumptions import ASML_INPUTS, ASML_MARKET, ASML_OPERATIONS, FIRST_VERSION, SECOND_VERSION
+from mc_valuation.asml.assumptions import (
+    ASML_INPUTS,
+    ASML_MARKET,
+    ASML_OPERATIONS,
+    FIRST_VERSION,
+    SECOND_VERSION,
+    THIRD_VERSION,
+)
 from mc_valuation.asml.comparables import (
     ASML_EPS_2027_CONSENSUS,
     analyst_targets_today,
@@ -92,8 +99,9 @@ def test_first_year_consistent_with_guidance() -> None:
     revenue_2030 = revenue_2030_from_market(center["wfe_2030"], center["asml_wfe_share"], ASML_MARKET.eur_usd)
     flows = free_cash_flows(revenue_2030, center["gross_margin_2030"], center["opex_ratio"],
                             center["growth_2031"], center["terminal_growth"], center["growth_end_year"])
-    # 2026: €44bn of sales at 55% gross margin and 17% opex ⇒ operating margin of 38%.
-    assert flows["ebit"][0] / flows["revenue"][0] == pytest.approx(0.38)
+    # 2026: €44.5bn of sales at 56% gross margin and 13.9% opex ⇒ operating margin of 42.1%
+    # (39.6% over the first nine months, 44.4% in Q3).
+    assert flows["ebit"][0] / flows["revenue"][0] == pytest.approx(0.421)
 
 
 def test_cost_of_capital_is_capm() -> None:
@@ -133,9 +141,10 @@ def test_wacc_below_growth_is_rejected() -> None:
 
 def test_earlier_versions_are_reproduced() -> None:
     # First version (10 years, Gordon growth on the 2035 FCF, WACC 9%): €1,068. Second version (fade to 2040,
-    # value-driver terminal value, WACC 8.7%, end-of-year discounting): €1,210.
-    for version in (FIRST_VERSION, SECOND_VERSION):
-        value = value_scenarios(version["central_drivers"], version["operations"])
+    # value-driver terminal value, WACC 8.7%, end-of-year discounting): €1,210. Third version (revenue from the
+    # WFE market, high growth to 2042, mid-year discounting, before the Q3 2026 results): €1,274.
+    for version in (FIRST_VERSION, SECOND_VERSION, THIRD_VERSION):
+        value = value_scenarios(version["central_drivers"], version["operations"], version["market"])
         assert float(value) == pytest.approx(version["results"]["Value, central scenario"], abs=0.5)
     bridge = model_bridge()
     assert bridge["Value per share"].iloc[0] == pytest.approx(1_068.3, abs=0.1)
@@ -202,15 +211,15 @@ def test_implied_value_reproduces_share_price() -> None:
 
 def test_peer_multiples() -> None:
     table = peer_table()
-    assert table.loc["Peer median", "Forward P/E"] == pytest.approx(32.67)
+    assert table.loc["Peer median", "Forward P/E"] == pytest.approx(29.28)
     implied = peer_implied_values()
-    assert implied["Median"] == pytest.approx(32.67 * ASML_EPS_2027_CONSENSUS)
+    assert implied["Median"] == pytest.approx(29.28 * ASML_EPS_2027_CONSENSUS)
     assert implied["Low"] < implied["Median"] < implied["High"]
 
 
 def test_analyst_targets_are_converted_and_discounted() -> None:
     targets = analyst_targets_today(cost_of_equity=0.087)
-    assert targets["Median"] == pytest.approx(2_190.0 / ASML_MARKET.eur_usd / 1.087)
+    assert targets["Median"] == pytest.approx(2_308.0 / ASML_MARKET.eur_usd / 1.087)
 
 
 def test_football_field_layout() -> None:

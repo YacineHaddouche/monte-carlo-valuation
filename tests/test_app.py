@@ -20,5 +20,5 @@ def test_asml_page_runs() -> None:
     app = AppTest.from_file(str(ROOT / "pages" / "ASML_valuation.py"), default_timeout=120).run()
     assert not app.exception
     metrics = {metric.label: metric.value for metric in app.metric}
-    assert metrics["Share price"] == "€1,653"
-    assert metrics["Value, central scenario"] == "€1,274"
+    assert metrics["Share price"] == "€1,464"
+    assert metrics["Value, central scenario"] == "€1,428"

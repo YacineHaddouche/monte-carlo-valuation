@@ -1,9 +1,10 @@
 """Relative valuation of ASML: peer multiples and analyst price targets, to cross-check the DCF.
 
-Sources (checked 13 October 2026, prices at the 12 October close): stockanalysis.com statistics pages
-(forward P/E on next fiscal year's consensus EPS) and analyst forecast page (S&P Global consensus, 42
-analysts). Lam Research and KLA close their fiscal year in June, Applied Materials in October, so their
-"next fiscal year" covers roughly the same twelve months as ASML's calendar 2027.
+Sources (checked 16 October 2026, prices at the 15 October close): stockanalysis.com statistics pages
+(forward P/E on next fiscal year's consensus EPS) and analyst forecast page (S&P Global consensus, 41
+analysts); Yahoo Finance for ASML's 2026 and 2027 consensus EPS. Lam Research and KLA close their fiscal
+year in June, Applied Materials in October, so their "next fiscal year" covers roughly the same twelve months
+as ASML's calendar 2027.
 """
 
 from dataclasses import dataclass
@@ -25,16 +26,16 @@ class Peer:
 
 
 PEERS = (
-    Peer("Applied Materials", forward_pe=28.23, trailing_pe=42.92, ev_ebit=40.81),
-    Peer("Lam Research", forward_pe=32.67, trailing_pe=53.74, ev_ebit=47.07),
-    Peer("KLA", forward_pe=34.96, trailing_pe=51.95, ev_ebit=44.05),
+    Peer("Applied Materials", forward_pe=24.41, trailing_pe=37.09, ev_ebit=35.25),
+    Peer("Lam Research", forward_pe=29.28, trailing_pe=48.17, ev_ebit=42.17),
+    Peer("KLA", forward_pe=32.08, trailing_pe=47.67, ev_ebit=40.44),
 )
-ASML_MULTIPLES = Peer("ASML", forward_pe=31.69, trailing_pe=55.72, ev_ebit=46.93)
+ASML_MULTIPLES = Peer("ASML", forward_pe=25.74, trailing_pe=41.03, ev_ebit=35.63)
 
-ASML_EPS_2027_CONSENSUS = 52.22  # €, average of analysts' 2027 EPS estimates
-ASML_EPS_2026_CONSENSUS = 38.47  # €, average of analysts' 2026 EPS estimates
+ASML_EPS_2027_CONSENSUS = 55.54  # €, average of 27 analysts' 2027 EPS estimates after the Q3 2026 results
+ASML_EPS_2026_CONSENSUS = 40.82  # €, average of 25 analysts' 2026 EPS estimates after the Q3 2026 results
 # Twelve-month analyst price targets for the US listing (one ADR = one share), in $.
-ANALYST_TARGETS_USD = {"Low": 864.71, "Median": 2_190.0, "High": 2_892.0}
+ANALYST_TARGETS_USD = {"Low": 869.15, "Median": 2_308.0, "High": 2_888.0}
 
 
 def peer_table(peers: tuple[Peer, ...] = PEERS, asml: Peer = ASML_MULTIPLES) -> pd.DataFrame:

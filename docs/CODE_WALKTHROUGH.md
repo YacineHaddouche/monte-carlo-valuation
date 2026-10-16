@@ -147,8 +147,9 @@ has four blocks:
   capex and D&A ratios, horizon of 25 years, long-run return on new capital `terminal_ronic`,
   terminal-value method, mid-year discounting);
 - `UncertainInputs`: the ten simulated drivers;
-- `FIRST_VERSION` and `SECOND_VERSION`: the settings and results of the earlier versions of the model,
-  kept so that the dashboard and the report can show how each change moved the value.
+- `FIRST_VERSION`, `SECOND_VERSION` and `THIRD_VERSION`: the settings, market data (share price of
+  2 October 2026, Q2 2026 guidance) and results of the earlier versions of the model, kept so that the
+  dashboard and the report can show how each change moved the value.
 
 `net_cash = cash − debt − lease_liabilities`. ASML holds more cash than debt, so net cash is *added* to the
 Enterprise Value. Leases count as debt because their payments are a fixed financial commitment.
@@ -205,7 +206,9 @@ mixture compatible with the copula, which needs an inverse CDF for every driver.
   `upper`. This answers the question "what does the market assume?".
 - `model_bridge`: the central value under the first version, then after each change (longer fade,
   value-driver terminal value, WACC from its components, mid-year discounting, 2027 consensus, simulated
-  end of the high-growth period, revenue from the WFE market), so each step's effect can be read separately.
+  end of the high-growth period, revenue from the WFE market, then each Q3 2026 update: roll-forward date,
+  2026 guidance, 2027 consensus, mature cost ratio, Bund yield, exchange rate), so each step's effect can be
+  read separately. Each step carries its own operating assumptions *and* market data.
 
 **`comparables.py`.** Peer multiples (forward P/E, trailing P/E, EV / EBIT) for Applied Materials, Lam
 Research and KLA, stored with their date and source. `peer_implied_values` multiplies the lowest, median
@@ -230,6 +233,6 @@ key tests are:
   2030 driver, fading growth reaching the perpetual rate by the end year, fractional fade lengths, revenue
   from the WFE market, mid-year discounting, a longer high-growth period adding value, peer multiples and
   the football field, CAPM, value-driver and exit-multiple terminal values, growing-perpetuity check, mixture weights
-  and inverse CDF, the first version's €1,068 reproduced exactly, achieved correlation, and a reverse DCF
+  and inverse CDF, the three earlier versions (€1,068, €1,210, €1,274) reproduced exactly, achieved correlation, and a reverse DCF
   that reproduces the share price;
 - both dashboard pages run without error.

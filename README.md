@@ -1,6 +1,7 @@
 # ASML valuation and Monte Carlo toolkit
 
 [![Live demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://monte-carlo-valuation.streamlit.app)
+[![tests](https://github.com/YacineHaddouche/monte-carlo-valuation/actions/workflows/tests.yml/badge.svg)](https://github.com/YacineHaddouche/monte-carlo-valuation/actions/workflows/tests.yml)
 
 What is a share of ASML worth, and what does its price assume? This project answers with a DCF, six trading peers and one million
 simulated scenarios, in Excel and in Python.
@@ -34,7 +35,7 @@ support paying more, since ASML trades 25–31% above their median multiples. Ou
 5. **Stress test**: export controls on China, kept apart because it is an event, not a forecast.
 
 Every assumption has a source in the [Inputs sheet](excel/asml_dcf_model.xlsx) and in the [report](docs/ASML_REPORT.md). Excel
-and Python give the same value to the cent, and a test checks it.
+and Python give the same value to the cent, and a test checks it at every push.
 
 **The forecast is on record.** In October 2026 the model gave a 59.5% probability that the share was worth less than its €1,464
 price. It has since lost 11.5%. The [report](docs/ASML_REPORT.md#8-track-record) reviews that call, including what it got wrong.
@@ -60,7 +61,7 @@ excel/      ASML DCF model (live formulas) and the investment-project Monte Carl
 src/        mc_valuation: distributions, copula, simulation; asml/: assumptions, DCF, peers
 scripts/    run_asml.py, build_excel_model.py, run_validation.py
 dashboard/  the two Streamlit pages (entry point: Investment_project_NPV.py)
-tests/      pytest suite (58 tests)
+tests/      pytest suite (58 tests), run by GitHub Actions
 results/    tables and charts
 ```
 

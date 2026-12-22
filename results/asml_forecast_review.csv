@@ -1,0 +1,9 @@
+,Value
+"Share price, 15 October 2026",1464.2
+"P(value < price), as published in October",0.595
+"Share price, 21 December 2026",1295.4
+Share price change,-0.11528479715885809
+October model rolled forward: P5,983.9625756898834
+October model rolled forward: P50,1408.041930889093
+October model rolled forward: P95,2023.9184337277475
+October model rolled forward: P(value < new price),0.351864

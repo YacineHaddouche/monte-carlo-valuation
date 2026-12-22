@@ -10,11 +10,14 @@ from mc_valuation.asml.assumptions import (
     ASML_MARKET,
     ASML_OPERATIONS,
     FIRST_VERSION,
+    FOURTH_VERSION,
     SECOND_VERSION,
     THIRD_VERSION,
 )
 from mc_valuation.asml.comparables import (
-    ASML_EPS_2027_CONSENSUS,
+    ANALYST_TARGETS_USD,
+    ASML_CONSENSUS,
+    PEERS,
     analyst_targets_today,
     football_field,
     peer_implied_values,
@@ -35,6 +38,9 @@ from mc_valuation.asml.simulation import (
     central_value,
     central_values,
     correlation_matrix,
+    export_control_scenarios,
+    export_control_table,
+    forecast_review,
     implied_value,
     model_bridge,
     simulate_asml,
@@ -134,6 +140,14 @@ def test_enterprise_value_of_a_growing_perpetuity() -> None:
     assert mid_year == pytest.approx(100 / (wacc - growth) * np.sqrt(1 + wacc))
 
 
+def test_exit_multiple_is_discounted_at_year_end() -> None:
+    # The flows move forward by six months, the exit price does not.
+    fcf, wacc = np.zeros((1, 25)), np.array([0.08])
+    assert enterprise_value(fcf, 1_000.0, wacc, mid_year=True, mid_year_terminal=False)[0] == pytest.approx(1_000 / 1.08**25)
+    exit_ops = replace(ASML_OPERATIONS, terminal_method="exit_multiple")
+    assert central_value(operations=exit_ops) == pytest.approx(1_564.9, abs=0.1)
+
+
 def test_wacc_below_growth_is_rejected() -> None:
     with pytest.raises(ValueError):
         terminal_multiple(0.02, 0.025)
@@ -142,8 +156,9 @@ def test_wacc_below_growth_is_rejected() -> None:
 def test_earlier_versions_are_reproduced() -> None:
     # First version (10 years, Gordon growth on the 2035 FCF, WACC 9%): €1,068. Second version (fade to 2040,
     # value-driver terminal value, WACC 8.7%, end-of-year discounting): €1,210. Third version (revenue from the
-    # WFE market, high growth to 2042, mid-year discounting, before the Q3 2026 results): €1,274.
-    for version in (FIRST_VERSION, SECOND_VERSION, THIRD_VERSION):
+    # WFE market, high growth to 2042, mid-year discounting, before the Q3 2026 results): €1,274. Fourth version (Q3
+    # 2026 results, 15 October 2026 market data): €1,428.
+    for version in (FIRST_VERSION, SECOND_VERSION, THIRD_VERSION, FOURTH_VERSION):
         value = value_scenarios(version["central_drivers"], version["operations"], version["market"])
         assert float(value) == pytest.approx(version["results"]["Value, central scenario"], abs=0.5)
     bridge = model_bridge()
@@ -209,22 +224,46 @@ def test_implied_value_reproduces_share_price() -> None:
     assert float(value) == pytest.approx(ASML_MARKET.share_price, abs=1e-6)
 
 
-def test_peer_multiples() -> None:
+def test_peer_multiples_are_calendarised() -> None:
+    lam = next(peer for peer in PEERS if peer.name == "Lam Research")
+    assert lam.calendar_2027("ebit") == pytest.approx((14_367 + 17_742) / 2)  # June year-end: half of each fiscal year
+    assert lam.multiples()["P/E"] == pytest.approx(191.13 / ((9.567 + 12.33) / 2))
     table = peer_table()
-    assert table.loc["Peer median", "Forward P/E"] == pytest.approx(29.28)
+    assert table.loc["Peer median", "P/E"] == pytest.approx(np.median([peer.multiples()["P/E"] for peer in PEERS]))
+
+
+def test_peer_implied_values_return_the_share_price_at_asml_own_multiple() -> None:
+    implied = peer_implied_values(peers=(ASML_CONSENSUS,))
+    assert np.allclose(implied, ASML_CONSENSUS.price)
     implied = peer_implied_values()
-    assert implied["Median"] == pytest.approx(29.28 * ASML_EPS_2027_CONSENSUS)
-    assert implied["Low"] < implied["Median"] < implied["High"]
+    assert np.all(implied["Low"] < implied["Median"]) and np.all(implied["Median"] < implied["High"])
 
 
 def test_analyst_targets_are_converted_and_discounted() -> None:
     targets = analyst_targets_today(cost_of_equity=0.087)
-    assert targets["Median"] == pytest.approx(2_308.0 / ASML_MARKET.eur_usd / 1.087)
+    assert targets["Median"] == pytest.approx(ANALYST_TARGETS_USD["Median"] / ASML_MARKET.eur_usd / 1.087)
+
+
+def test_export_controls() -> None:
+    center = central_values()
+    base = central_value()
+    assert float(export_control_scenarios(center, 0.0)) == pytest.approx(base)
+    adjusting, fixed = (float(export_control_scenarios(center, 0.10, flag)) for flag in (True, False))
+    assert fixed < adjusting < base  # costs that do not shrink make the loss worse
+    results = simulate_asml(20_000, seed=1, revenue_margin_correlation=0.5)
+    table = export_control_table(results).set_index("Case")
+    assert table["P(value < price)"].is_monotonic_increasing
+
+
+def test_october_forecast_review_keeps_october_assumptions() -> None:
+    review = forecast_review(100_000, 42, 0.5)
+    assert review["Share price, 15 October 2026"] == 1_464.20
+    assert review["October model rolled forward: P50"] == pytest.approx(1_408, abs=8)
 
 
 def test_football_field_layout() -> None:
     dcf = np.arange(1, 101, dtype=float)
-    table = football_field(dcf, dcf * 2, cost_of_equity=0.087)
+    table = football_field(dcf, dcf * 2, dcf / 2, cost_of_equity=0.087)
     assert list(table.columns) == ["Low", "Central", "High", "Share price"]
     assert table.iloc[0]["Central"] == pytest.approx(np.percentile(dcf, 50))
     assert np.all(table["Low"] <= table["Central"]) and np.all(table["Central"] <= table["High"])

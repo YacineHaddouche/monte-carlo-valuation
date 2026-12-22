@@ -129,17 +129,22 @@ def terminal_value(flows: dict[str, np.ndarray], wacc: ArrayLike, terminal_growt
     raise ValueError(f"Unknown terminal-value method: {operations.terminal_method}")
 
 
-def enterprise_value(fcf: np.ndarray, terminal: ArrayLike, wacc: ArrayLike, mid_year: bool = False) -> np.ndarray:
+def enterprise_value(fcf: np.ndarray, terminal: ArrayLike, wacc: ArrayLike, mid_year: bool = False,
+                     mid_year_terminal: bool | None = None) -> np.ndarray:
     """Present value of the explicit FCFs + present value of the terminal value.
 
-    With `mid_year`, every flow (terminal value included) is assumed to arrive half a year earlier, so the
-    end-of-year value is multiplied by (1 + WACC)^0.5.
+    With `mid_year`, every flow is assumed to arrive half a year earlier, so its present value is multiplied by
+    (1 + WACC)^0.5. The terminal value follows the same rule unless `mid_year_terminal` says otherwise.
     """
     wacc = _column(wacc)
+    if mid_year_terminal is None:
+        mid_year_terminal = mid_year
     years = np.arange(1, fcf.shape[-1] + 1)
     discount_factors = 1 / (1 + wacc) ** years
-    value = (fcf * discount_factors).sum(axis=-1) + np.asarray(terminal, dtype=float) * discount_factors[..., -1]
-    return value * (1 + wacc[..., 0]) ** 0.5 if mid_year else value
+    half_year = (1 + wacc[..., 0]) ** 0.5
+    explicit = (fcf * discount_factors).sum(axis=-1) * (half_year if mid_year else 1.0)
+    final = np.asarray(terminal, dtype=float) * discount_factors[..., -1] * (half_year if mid_year_terminal else 1.0)
+    return explicit + final
 
 
 def value_per_share(
@@ -161,7 +166,9 @@ def value_per_share(
     flows = free_cash_flows(revenue_2030, gross_margin_2030, opex_ratio, growth_2031, terminal_growth,
                             growth_end_year, operations)
     terminal = terminal_value(flows, wacc, terminal_growth, operations)
-    equity_value = (enterprise_value(flows["fcf"], terminal, wacc, operations.mid_year_discounting)
+    # A perpetuity formula values flows that also arrive mid-year. An exit multiple is a price paid on 31 December.
+    mid_year_terminal = operations.mid_year_discounting and operations.terminal_method != "exit_multiple"
+    equity_value = (enterprise_value(flows["fcf"], terminal, wacc, operations.mid_year_discounting, mid_year_terminal)
                     + market.net_cash + market.non_operating_assets)
     per_share_at_year_end = equity_value / market.shares_outstanding
     rolled_forward = (per_share_at_year_end * (1 + np.asarray(wacc, dtype=float)) ** market.years_since_balance_sheet

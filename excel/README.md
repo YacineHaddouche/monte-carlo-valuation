@@ -1,4 +1,25 @@
-# Excel reference model
+# Excel models
+
+## `asml_dcf_model.xlsx`: the ASML valuation
+
+A live DCF: every figure is a formula, except the inputs (blue) and the Monte Carlo ranges pasted from Python.
+
+| Sheet | Content |
+| --- | --- |
+| Summary | Value per share by method against the share price |
+| Inputs | Every assumption with its source, and four switches (yellow): market regime, export controls, costs, terminal value |
+| WACC | Cost of equity by the CAPM |
+| Forecast | Income statement and free cash flow, 2025–2050 |
+| DCF | Two terminal values, equity bridge, value per share |
+| Comps | Six peers, calendarised to 2027 |
+| Sensitivity | Four two-way tables (calculated on the Scenarios sheet) |
+| Football field | All methods side by side |
+| Checks | Excel against Python, and internal controls |
+
+`python scripts/build_excel_model.py` rebuilds it from the Python assumptions. Open and save the new file once in Excel, so that
+its formulas are calculated.
+
+## `monte_carlo_model.xlsx`: the investment project
 
 `monte_carlo_model.xlsx` is the Excel implementation of the three Monte Carlo models. The Python code is
 validated against it.

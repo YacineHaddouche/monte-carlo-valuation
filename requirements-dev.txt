@@ -1,0 +1,3 @@
+-r requirements.txt
+# Only needed to build excel/asml_dcf_model.xlsx and to test it against the Python model
+openpyxl==3.1.5

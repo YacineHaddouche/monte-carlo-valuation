@@ -8,7 +8,7 @@ module does and which lines matter.
 ```
 assumptions.py ──► distributions.py ──► simulation.py ──► model.py (NPV) ──► summary.py ──► validation.py
                    correlation.py ────┘                                         │
-                                                                                 └──► Investment_project_NPV.py
+                                                                                 └──► dashboard/investment_project.py
 asml/     reuses distributions.py, correlation.py and the same vectorised approach for a DCF.
 ```
 
@@ -121,7 +121,10 @@ mean is the share of scenarios with a negative NPV.
 - `run_validation.py` prints everything in the terminal and saves the CSV files and the histogram to
   `results/`. The findings are written up in [VALIDATION.md](VALIDATION.md).
 
-## 8. `Investment_project_NPV.py`: the dashboard
+## 8. `dashboard/`: the two pages
+
+- `Investment_project_NPV.py` is only the entry point: `st.navigation` lists the two pages and opens ASML first. It keeps its
+  old name because the hosted app points to it.
 
 - Streamlit reruns the whole script on every interaction. `@st.cache_data` stores the result of
   `run_simulation` for a given set of inputs, so the simulation only reruns when a parameter changes.
@@ -137,9 +140,9 @@ mean is the share of scenarios with a negative NPV.
 The same logic, applied to a listed company. The NPV is replaced by a DCF and a value per share, and
 P(NPV < 0) is replaced by P(value < share price).
 
-**`assumptions.py`.** Every number carries its source as a comment (2025 annual report page or note, Q2
+**`assumptions.py`.** Every number carries its source as a comment (2025 annual report page or note, Q3
 2026 guidance, SEMI forecasts, analyst consensus, Euronext price, Damodaran's implied premium). The module
-has four blocks:
+has five blocks:
 
 - `MarketData`: share price, number of shares, cash, debt, leases, non-operating assets, dividends paid
   since the balance-sheet date, EUR/USD;
@@ -147,9 +150,9 @@ has four blocks:
   capex and D&A ratios, horizon of 25 years, long-run return on new capital `terminal_ronic`,
   terminal-value method, mid-year discounting);
 - `UncertainInputs`: the ten simulated drivers;
-- `FIRST_VERSION`, `SECOND_VERSION` and `THIRD_VERSION`: the settings, market data (share price of
-  2 October 2026, Q2 2026 guidance) and results of the earlier versions of the model, kept so that the
-  dashboard and the report can show how each change moved the value.
+- `EXPORT_CONTROL_REVENUE_LOSS`: the 10% of sales lost in the China stress test;
+- `FIRST_VERSION` to `FOURTH_VERSION`: the settings, market data and results of the earlier versions, kept so that the dashboard
+  and the report can show how each change moved the value. `OCTOBER_INPUTS` and `OCTOBER_MARKET` freeze the October forecast.
 
 `net_cash = cash − debt − lease_liabilities`. ASML holds more cash than debt, so net cash is *added* to the
 Enterprise Value. Leases count as debt because their payments are a fixed financial commitment.
@@ -187,10 +190,12 @@ mixture compatible with the copula, which needs an inverse CDF for every driver.
   multiple (`multiple × NOPAT`) as a cross-check, and the first version's Gordon growth on the last FCF.
 - `enterprise_value`: the sum of discounted FCFs plus the discounted terminal value. A test checks that a
   growing perpetuity gives back `FCF / (WACC − g)`. With `mid_year=True` the result is multiplied by
-  `(1 + WACC) ** 0.5`: each flow arrives six months earlier than 31 December.
+  `(1 + WACC) ** 0.5`: each flow arrives six months earlier than 31 December. `mid_year_terminal=False` leaves the terminal
+  value out of this shift. `value_per_share` uses it for the exit multiple, which is a price paid on 31 December, whereas the
+  value-driver formula values flows that also arrive mid-year.
 - `value_per_share`: equity value at 31 December 2025 per share, then **rolled forward** to the share-price
-  date: `× (1 + WACC) ** (275 / 365)` for the time value, minus the dividends paid in between. Without it,
-  a December 2025 value would be compared with an October 2026 price.
+  date: `× (1 + WACC) ** (355 / 365)` for the time value, minus the dividends paid in between. Without it,
+  a December 2025 value would be compared with a December 2026 price.
 
 **`simulation.py`.**
 
@@ -207,14 +212,24 @@ mixture compatible with the copula, which needs an inverse CDF for every driver.
 - `model_bridge`: the central value under the first version, then after each change (longer fade,
   value-driver terminal value, WACC from its components, mid-year discounting, 2027 consensus, simulated
   end of the high-growth period, revenue from the WFE market, then each Q3 2026 update: roll-forward date,
-  2026 guidance, 2027 consensus, mature cost ratio, Bund yield, exchange rate), so each step's effect can be
+  2026 guidance, 2027 consensus, mature cost ratio, Bund yield, exchange rate, and finally beta and the December
+  market data), so each step's effect can be
   read separately. Each step carries its own operating assumptions *and* market data.
 
-**`comparables.py`.** Peer multiples (forward P/E, trailing P/E, EV / EBIT) for Applied Materials, Lam
-Research and KLA, stored with their date and source. `peer_implied_values` multiplies the lowest, median
-and highest forward P/E by ASML's 2027 consensus EPS. `analyst_targets_today` converts the analysts' $
-targets into € and discounts them back one year, since a target is a price expected in twelve months.
-`football_field` lines up low / central / high values for each method next to the share price.
+- `export_control_scenarios` (**stress test**): takes scenarios already drawn and removes a share of sales from 2027. If costs do not
+  adjust, the cost ratio is divided by `1 − loss`: the same euros of R&D weigh on fewer sales. The scenarios are the same with
+  and without the controls, so the difference comes only from the controls, not from chance.
+- `forecast_review`: reruns the October inputs, moves only the date, and finds where the new share price falls in that distribution.
+
+**`comparables.py`.** Each peer is a `Company` with its price, its consensus for two fiscal years and the source's market value.
+`calendar_2027` weights the two fiscal years by their months in 2027: a company closing in June has 6/12 of each.
+`multiples` rebuilds EV from the 21 December price. `peer_implied_values` goes back from a multiple to ASML's value per share:
+multiple × ASML's metric − net debt, divided by the number of shares. A test checks that ASML's own multiple returns its own
+price. `football_field` lines up low / central / high values for each method next to the share price.
+
+**`scripts/build_excel_model.py`** writes the Excel model. Inputs come from `assumptions.py`; everything else is an Excel formula. The
+sensitivity tables use one row per case on the `Scenarios` sheet, instead of Excel data tables, so they also work in Google
+Sheets and Numbers.
 
 ## 10. Tests (`tests/`)
 
@@ -229,10 +244,8 @@ key tests are:
 - same seed ⇒ same results. For independent normals, the simulated mean matches the base-case NPV
   within 4 SE, because the model is linear in each input and the inputs are independent and centred on
   the base case;
-- ASML: net cash from the balance sheet, revenue path hitting the guidance, the 2027 consensus and the
-  2030 driver, fading growth reaching the perpetual rate by the end year, fractional fade lengths, revenue
-  from the WFE market, mid-year discounting, a longer high-growth period adding value, peer multiples and
-  the football field, CAPM, value-driver and exit-multiple terminal values, growing-perpetuity check, mixture weights
-  and inverse CDF, the three earlier versions (€1,068, €1,210, €1,274) reproduced exactly, achieved correlation, and a reverse DCF
-  that reproduces the share price;
+- ASML: revenue path hitting the guidance, the consensus and the 2030 driver; growth fading to the perpetual rate; growing-perpetuity
+  check; the exit multiple discounted at year-end; the four earlier versions (€1,068, €1,210, €1,274, €1,428) reproduced
+  exactly; calendarised peers; the stress test; a reverse DCF that reproduces the share price;
+- Excel and Python give the same value per share, stress-test value and peer values (`tests/test_excel_model.py`);
 - both dashboard pages run without error.

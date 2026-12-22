@@ -1,4 +1,4 @@
-"""ASML page: three-stage Monte Carlo DCF with pre-filled, editable assumptions."""
+"""ASML page: three-stage Monte Carlo DCF with editable assumptions (run through Investment_project_NPV.py)."""
 
 from dataclasses import replace
 
@@ -12,7 +12,9 @@ from mc_valuation.asml.assumptions import (
     ASML_INPUTS,
     ASML_MARKET,
     ASML_OPERATIONS,
+    EXPORT_CONTROL_REVENUE_LOSS,
     FIRST_VERSION,
+    FOURTH_VERSION,
     REVENUE_MARGIN_CORRELATION,
     SECOND_VERSION,
     THIRD_VERSION,
@@ -21,12 +23,15 @@ from mc_valuation.asml.assumptions import (
     OperatingAssumptions,
     UncertainInputs,
 )
-from mc_valuation.asml.comparables import football_field, peer_table
+from mc_valuation.asml.comparables import ASML_REVENUE_CONSENSUS, football_field, peer_table
 from mc_valuation.asml.model import cost_of_capital, free_cash_flows, revenue_2030_from_market
 from mc_valuation.asml.simulation import (
     DRIVER_LABELS,
     central_value,
     central_values,
+    export_control_scenarios,
+    export_control_table,
+    forecast_review,
     implied_value,
     model_bridge,
     regime_table,
@@ -52,6 +57,11 @@ def run(iterations: int, seed: int, rho: float, inputs: UncertainInputs, operati
 def run_regimes(iterations: int, seed: int, rho: float, inputs: UncertainInputs, operations: OperatingAssumptions,
                 market: MarketData) -> pd.DataFrame:
     return regime_table(iterations, seed, rho, inputs, operations, market)
+
+
+@st.cache_data(show_spinner="Reviewing the October forecast…")
+def run_review() -> pd.Series:
+    return forecast_review(200_000, DEFAULT_SEED, REVENUE_MARGIN_CORRELATION)
 
 
 def driver_format(driver: str, value: float) -> str:
@@ -86,13 +96,12 @@ def regime_inputs(mixture: PertMixture) -> PertMixture:
     return PertMixture(tuple(components), tuple(weights), mixture.names)
 
 
-st.set_page_config(page_title="ASML — Monte Carlo", page_icon="🔬", layout="wide")
-st.title("ASML: value per share by Monte Carlo")
+st.title("ASML: what is a share worth?")
 st.caption(
     "Three-stage DCF (2026–2030 forecast, a high-growth period of simulated length, terminal value in 2050) with "
     "ten uncertain drivers drawn simultaneously (Gaussian copula). Revenue 2030 = wafer fab equipment (WFE) market × "
     "ASML revenue per $ of WFE. Data: ASML Annual Report 2025 (US GAAP), Q3 2026 results and guidance, SEMI "
-    "forecasts, analyst consensus, Euronext close on 15 October 2026."
+    "forecasts, analyst consensus. Market data at the 21 December 2026 close."
 )
 
 with st.sidebar:
@@ -170,16 +179,20 @@ center_value = central_value(inputs, operations, market)
 center_wacc = float(cost_of_capital(center["risk_free"], center["beta"], center["equity_premium"]))
 center_revenue = float(revenue_2030_from_market(center["wfe_2030"], center["asml_wfe_share"], market.eur_usd))
 
-cols = st.columns(6)
+controls_value = float(export_control_scenarios(center, operations=operations, market=market))
+cols = [*st.columns(4), *st.columns(4)]  # two rows, so that no figure is cut on a laptop
 cols[0].metric("Share price", f"€{market.share_price:,.0f}")
-cols[1].metric("Value, central scenario", f"€{center_value:,.0f}",
-               help="Each driver at its mode (PERT; most likely regime for revenue) or mean (Normal).")
-cols[2].metric("Mean value per share", f"€{stats['Mean value per share']:,.0f}",
-               help=f"SE of mean: €{stats['SE of mean']:.2f}")
-cols[3].metric("P50", f"€{stats['P50']:,.0f}")
-cols[4].metric("P5 / P95", f"€{stats['P5']:,.0f} / €{stats['P95']:,.0f}")
-cols[5].metric("P(value < price)", f"{stats['P(value < price)']:.1%}",
-               help=f"SE of probability: {stats['SE of probability'] * 100:.2f} pt")
+cols[1].metric("Central value", f"€{center_value:,.0f}",
+               help="Each driver at its mode (PERT; most likely regime for the market) or mean (Normal).")
+cols[2].metric("With export controls", f"€{controls_value:,.0f}",
+               help=f"Central value if US export controls on China remove {EXPORT_CONTROL_REVENUE_LOSS:.0%} of sales from "
+                    "2027 and costs do not adjust. See the Export controls tab.")
+cols[3].metric("P(value < price)", f"{stats['P(value < price)']:.1%}",
+               help=f"Without new export controls. SE of probability: {stats['SE of probability'] * 100:.2f} pt")
+cols[4].metric("P5", f"€{stats['P5']:,.0f}")
+cols[5].metric("P50", f"€{stats['P50']:,.0f}")
+cols[6].metric("P95", f"€{stats['P95']:,.0f}")
+cols[7].metric("Mean", f"€{stats['Mean value per share']:,.0f}", help=f"SE of mean: €{stats['SE of mean']:.2f}")
 wacc_p5, wacc_p95 = np.percentile(results["wacc"], [5, 95])
 multiple_p5, multiple_p95 = np.percentile(results["terminal_multiple"], [5, 95])
 revenue_p5, revenue_p95 = np.percentile(results["revenue_2030"], [5, 95]) / 1e9
@@ -189,9 +202,9 @@ st.caption(f"{iterations:,} iterations · revenue 2030 P5–P95: €{revenue_p5:
            "share at 31 December 2025, rolled forward to the share-price date at the cost of capital, minus the "
            "dividends paid since.")
 
-tab_distribution, tab_tornado, tab_implied, tab_relative, tab_comparison, tab_flows = st.tabs(
-    ["Distribution", "Tornado chart", "What the price implies", "Football field", "Model comparison",
-     "Central-scenario cash flows"])
+(tab_distribution, tab_controls, tab_relative, tab_tornado, tab_implied, tab_flows, tab_comparison) = st.tabs(
+    ["Distribution", "Export controls", "Football field", "Tornado chart", "What the price implies", "Cash flows",
+     "Track record"])
 
 with tab_distribution:
     lower = min(np.percentile(values, 0.1), market.share_price)
@@ -224,6 +237,37 @@ with tab_distribution:
                  hide_index=True, width="stretch")
     st.caption("Each regime simulated on its own (up to 50,000 iterations), all other drivers unchanged. "
                "WFE 2030 shown as min / mode / max.")
+
+with tab_controls:
+    st.subheader("What if China sales are cut?")
+    st.markdown(
+        "On 21 December 2026 the US Congress passed the MATCH Act, which now awaits the President's signature. It would "
+        "require licences, normally denied, to sell immersion DUV machines to China or to service them. ASML expects China to "
+        "be about 20% of 2026 sales, and analysts estimate that about half is exposed.")
+    left, right = st.columns(2)
+    loss = left.slider("Sales lost from 2027 (%)", 0, 25, int(EXPORT_CONTROL_REVENUE_LOSS * 100), 1) / 100
+    costs_adjust = right.checkbox("R&D and SG&A shrink with sales", value=False)
+    stressed = export_control_scenarios(results, loss, costs_adjust, operations, market)
+    losses = np.linspace(0, 0.25, 26)
+    curve = [float(export_control_scenarios(center, x, costs_adjust, operations, market)) for x in losses]
+    chosen = float(export_control_scenarios(center, loss, costs_adjust, operations, market))
+    left.metric("Central value", f"€{chosen:,.0f}", delta=f"{chosen / center_value - 1:+.1%} against no controls", delta_color="off")
+    right.metric("P(value < price)", f"{(stressed < market.share_price).mean():.1%}")
+    fig = go.Figure(go.Scatter(x=losses, y=curve, mode="lines", line=dict(color=BLUE, width=2),
+                               hovertemplate="%{x:.0%} of sales lost<br>€%{y:,.0f} per share<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[loss], y=[chosen], mode="markers", marker=dict(color=BLUE, size=10), hoverinfo="skip"))
+    fig.add_hline(y=market.share_price, line_width=2, line_color=RED,
+                  annotation_text=f"Price €{market.share_price:,.0f}", annotation_position="top right")
+    fig.update_layout(height=320, margin=dict(t=30, b=10, l=10, r=10), showlegend=False,
+                      xaxis_title="Share of sales lost from 2027", yaxis_title="Central value per share (€)")
+    fig.update_xaxes(tickformat=".0%")
+    fig.update_yaxes(tickformat=",.0f")
+    st.plotly_chart(fig, width="stretch")
+    table = export_control_table(results, inputs, EXPORT_CONTROL_REVENUE_LOSS, operations, market)
+    st.dataframe(table.style.format({**{c: "€{:,.0f}" for c in ("Central value", "Mean value per share", "P5", "P50", "P95")},
+                                     "P(value < price)": "{:.1%}"}), hide_index=True, width="stretch")
+    st.caption(f"Table: {EXPORT_CONTROL_REVENUE_LOSS:.0%} of sales lost. This is a stress test, not a forecast: some of the lost machines "
+               "could be sold elsewhere, since ASML expects demand to exceed its supply in 2027 and 2028.")
 
 with tab_tornado:
     table = tornado_table(inputs, operations, market)
@@ -280,7 +324,9 @@ with tab_relative:
                  run(iterations, seed, rho, inputs, replace(operations, terminal_method=method), market)
                  for method in ("value_driver", "exit_multiple")}
     field = football_field(by_method["value_driver"]["value_per_share"].to_numpy(),
-                           by_method["exit_multiple"]["value_per_share"].to_numpy(), center_wacc, market)
+                           by_method["exit_multiple"]["value_per_share"].to_numpy(),
+                           export_control_scenarios(by_method["value_driver"], operations=replace(
+                               operations, terminal_method="value_driver"), market=market), center_wacc, market)
     ordered = field.iloc[::-1]
     fig = go.Figure(go.Bar(
         y=ordered.index, x=ordered["High"] - ordered["Low"], base=ordered["Low"], orientation="h",
@@ -288,20 +334,35 @@ with tab_relative:
         hovertemplate="%{y}<br>Low €%{customdata[0]:,.0f} · central €%{customdata[1]:,.0f} · "
                       "high €%{customdata[2]:,.0f}<extra></extra>"))
     fig.add_trace(go.Scatter(y=ordered.index, x=ordered["Central"], mode="markers",
-                             marker=dict(symbol="line-ns-open", size=22, color=INK, line_width=2),
+                             marker=dict(symbol="line-ns-open", size=20, color="white", line_width=3),
                              hoverinfo="skip"))
-    fig.add_vline(x=market.share_price, line_width=2, line_color=RED,
-                  annotation_text=f"Price €{market.share_price:,.0f}", annotation_position="top right")
-    fig.update_layout(height=340, margin=dict(t=30, b=10, l=10, r=10), showlegend=False,
+    fig.add_vline(x=market.share_price, line_width=2, line_color=RED)
+    fig.add_annotation(x=market.share_price, y=1, yref="paper", yanchor="bottom", showarrow=False,
+                       text=f"Price €{market.share_price:,.0f}")
+    fig.update_layout(height=430, margin=dict(t=30, b=10, l=10, r=10), showlegend=False,
                       xaxis_title="Value per share (€)")
     fig.update_xaxes(tickformat=",.0f")
     st.plotly_chart(fig, width="stretch")
-    st.caption("DCFs: P5 / P50 / P95 of the simulation with each terminal-value method. Peers: lowest / median / highest forward P/E of Applied Materials, Lam Research and "
-               "KLA × ASML's 2027 consensus EPS (€55.54). Analyst targets: low / median / high, converted to € and "
-               "discounted back one year at the central cost of equity. Multiples at the 15 October 2026 close.")
-    st.dataframe(peer_table().style.format("{:.1f}x"), width="stretch")
+    st.caption("DCFs: P5 / P50 / P95 of the simulation. Peers: lowest / median / highest of six equipment makers, on calendar-2027 "
+               "consensus. Analyst targets: low / median / high, converted to €, discounted one year, collected before the vote on "
+               "export controls.")
+    st.markdown("**Trading multiples, calendar 2027, 21 December 2026 close**")
+    peers = peer_table()
+    st.dataframe(peers.style.format("{:.1f}x").format("{:+.0%}", subset=pd.IndexSlice[[peers.index[-1]], :]), width="stretch")
 
 with tab_comparison:
+    st.subheader("Was the October forecast any good?")
+    review = run_review()
+    left, middle, right = st.columns(3)
+    left.metric("Price, 15 October", f"€{review['Share price, 15 October 2026']:,.0f}")
+    middle.metric("Price, 21 December", f"€{review['Share price, 21 December 2026']:,.0f}",
+                  delta=f"{review['Share price change']:.1%}")
+    right.metric("October median, rolled forward", f"€{review['October model rolled forward: P50']:,.0f}")
+    st.markdown(
+        f"The October model gave a {review['P(value < price), as published in October']:.1%} probability that the share was worth less than its price: "
+        "slightly expensive. The price then fell. With the October assumptions left untouched, the new price sits at the "
+        f"{review['October model rolled forward: P(value < new price)']:.0%} mark of the distribution, inside the P5–P95 range. Two months "
+        "and one price say little about a long-term valuation; the point is that the forecast is on record.")
     st.subheader("From the first version of the model to the current one")
     bridge = model_bridge(inputs, operations, market)
     st.dataframe(bridge.style.format({"Value per share": "€{:,.0f}", "Change": "{:+,.0f}"}, na_rep="—"),
@@ -311,6 +372,7 @@ with tab_comparison:
         "First version (1,000,000 iterations)": [FIRST_VERSION["results"][key] for key in keys],
         "Second version (1,000,000 iterations)": [SECOND_VERSION["results"][key] for key in keys],
         "Third version (1,000,000 iterations)": [THIRD_VERSION["results"][key] for key in keys],
+        "Fourth version (1,000,000 iterations)": [FOURTH_VERSION["results"][key] for key in keys],
         f"Current model ({iterations:,} iterations)": [center_value, stats["Mean value per share"], stats["P5"],
                                                        stats["P50"], stats["P95"], stats["P(value < price)"]],
     }, index=keys)
@@ -321,9 +383,10 @@ with tab_comparison:
                "2040, tied terminal reinvestment to the return on new capital, built the WACC from its components "
                "and used three revenue regimes. The third discounted at mid-year, anchored 2027 on the analyst "
                "consensus, simulated how long the technology lead keeps growth high, and built 2030 revenue from "
-               "the WFE market and ASML's share of it. The current model updates the third with the Q3 2026 "
-               "results and the market data of 15 October 2026. The first three versions compare with the "
-               "2 October share price (€1,653), the current one with the 15 October price.")
+               "the WFE market and ASML's share of it. The fourth added the Q3 2026 results. The current model "
+               "moves the beta to the middle of its range, corrects the discounting of the exit multiple and updates the market "
+               "data. The first three versions compare with the 2 October share price (€1,653), the fourth with 15 October "
+               "(€1,464), the current one with 21 December (€1,295).")
 
 with tab_flows:
     flows = free_cash_flows(center_revenue, center["gross_margin_2030"], center["opex_ratio"],
@@ -337,6 +400,9 @@ with tab_flows:
                           "FCF (€bn)": flows["fcf"] / 1e9},
                          index=[str(year) for year in range(2026, 2026 + operations.horizon_years)])
     st.dataframe(table.style.format("{:,.2f}").format("{:.1%}", subset=["Gross margin"]), width="stretch")
+    st.caption("Model against the December 2026 analyst consensus for revenue: " + " · ".join(
+        f"{year}: €{flows['revenue'][year - 2026] / 1e9:,.1f}bn against €{value / 1e9:,.1f}bn"
+        for year, value in ASML_REVENUE_CONSENSUS.items()) + ".")
     st.download_button("Download scenarios (CSV, first 100,000 rows)",
                        results.head(100_000).to_csv(index=False).encode("utf-8"),
                        file_name="asml_scenarios.csv", mime="text/csv")

@@ -23,15 +23,19 @@ from mc_valuation.asml.assumptions import (
     TERMINAL_METHODS,
 )
 from mc_valuation.asml.comparables import (
-    ASML_EPS_2026_CONSENSUS,
-    ASML_EPS_2027_CONSENSUS,
+    ASML_CONSENSUS,
+    ASML_REVENUE_CONSENSUS,
     football_field,
+    peer_implied_values,
     peer_table,
 )
 from mc_valuation.asml.model import cost_of_capital, free_cash_flows, revenue_2030_from_market
 from mc_valuation.asml.simulation import (
     central_value,
     central_values,
+    export_control_scenarios,
+    export_control_table,
+    forecast_review,
     implied_value,
     model_bridge,
     regime_table,
@@ -71,9 +75,11 @@ def central_scenario() -> None:
     wacc = float(cost_of_capital(center["risk_free"], center["beta"], center["equity_premium"]))
     print(f"Central WACC: {wacc:.2%}")
     print(f"Value per share, central scenario: €{central_value():,.0f} (share price: €{ASML_MARKET.share_price:,.2f})")
-    eps = flows["nopat"][:2] / ASML_MARKET.shares_outstanding
-    print(f"NOPAT per share 2026 / 2027: €{eps[0]:,.1f} / €{eps[1]:,.1f} "
-          f"(consensus EPS: €{ASML_EPS_2026_CONSENSUS:,.2f} / €{ASML_EPS_2027_CONSENSUS:,.2f})")
+    nopat_per_share = flows["nopat"][1] / ASML_MARKET.shares_outstanding
+    print(f"NOPAT per share 2027: €{nopat_per_share:,.1f} (consensus EPS: €{ASML_CONSENSUS.eps[0]:,.2f})")
+    print("Revenue, model against consensus (€bn): " + " · ".join(
+        f"{year}: {flows['revenue'][year - 2026] / 1e9:,.1f} / {consensus / 1e9:,.1f}"
+        for year, consensus in ASML_REVENUE_CONSENSUS.items()))
 
 
 def simulation() -> pd.DataFrame:
@@ -115,15 +121,40 @@ def terminal_methods(results: pd.DataFrame) -> pd.DataFrame:
     return exit_results
 
 
-def relative_valuation(results: pd.DataFrame, exit_results: pd.DataFrame) -> pd.DataFrame:
-    section("Relative valuation: peer multiples (15 October 2026 close) and analyst targets")
+def export_controls(results: pd.DataFrame) -> np.ndarray:
+    """Stress test: US export controls on China. Returns the scenarios with costs that do not adjust."""
+    section("Stress test: China export controls (10% of sales lost from 2027)")
+    table = export_control_table(results)
+    print(table.to_string(index=False))
+    table.to_csv(RESULTS_DIR / "asml_export_controls.csv", index=False)
+    center = central_values()
+    losses = pd.DataFrame({"Revenue lost": (losses := [0.0, 0.05, 0.10, 0.15, 0.20]),
+                           "Value, costs do not adjust": [float(export_control_scenarios(center, x)) for x in losses],
+                           "Value, costs adjust": [float(export_control_scenarios(center, x, True)) for x in losses]})
+    print("\nCentral value by share of revenue lost:")
+    print(losses.to_string(index=False))
+    losses.to_csv(RESULTS_DIR / "asml_export_control_losses.csv", index=False)
+    return export_control_scenarios(results)
+
+
+def review() -> None:
+    section("Review of the October 2026 forecast, assumptions frozen")
+    table = forecast_review(ITERATIONS, DEFAULT_SEED, REVENUE_MARGIN_CORRELATION)
+    print(table.to_string())
+    table.to_csv(RESULTS_DIR / "asml_forecast_review.csv", header=["Value"])
+
+
+def relative_valuation(results: pd.DataFrame, exit_results: pd.DataFrame, stressed: np.ndarray) -> pd.DataFrame:
+    section("Relative valuation: calendar-2027 multiples (21 December 2026 close) and analyst targets")
     peers = peer_table()
     print(peers.to_string())
     peers.to_csv(RESULTS_DIR / "asml_peers.csv")
+    print("\nASML's value per share at peer multiples:")
+    print(peer_implied_values().to_string())
     center = central_values()
     cost_of_equity = float(cost_of_capital(center["risk_free"], center["beta"], center["equity_premium"]))
     table = football_field(results["value_per_share"].to_numpy(), exit_results["value_per_share"].to_numpy(),
-                           cost_of_equity)
+                           stressed, cost_of_equity)
     print("\nFootball field, € per share:")
     print(table.to_string())
     table.to_csv(RESULTS_DIR / "asml_football_field.csv")
@@ -180,21 +211,23 @@ def plot(results: pd.DataFrame, tornado: pd.DataFrame) -> None:
     fig, (ax_hist, ax_tornado) = plt.subplots(2, 1, figsize=(9, 9), gridspec_kw={"height_ratios": [3, 2.5]})
 
     # Histogram: in red, scenarios where intrinsic value is below the share price. The axis spans
-    # P0.1–P99.9 and always includes the share price.
+    # P0.1–P99.9, always includes the share price, and the price is a bin edge, so each bar has a single colour.
     lower = min(np.percentile(values, 0.1), price)
     upper = max(np.percentile(values, 99.9), price * 1.05)
-    edges = np.linspace(lower, upper, 101)
+    width = (upper - lower) / 100
+    edges = price + width * np.arange(np.floor((lower - price) / width), np.ceil((upper - price) / width) + 1)
     counts, edges = np.histogram(values, bins=edges)
-    colors = np.where(edges[:-1] < price, RED, BLUE)
+    colors = np.where(edges[1:] <= price + width / 2, RED, BLUE)
     ax_hist.bar(edges[:-1], counts / values.size, width=np.diff(edges) * 0.85, align="edge", color=colors)
     ax_hist.axvline(price, color=INK, linewidth=1.2)
-    ax_hist.text(price, ax_hist.get_ylim()[1] * 0.95, f" Share price €{price:,.0f}", color=INK, fontsize=9,
-                 ha="right")
+    above = ax_hist.get_xaxis_transform()  # x in data units, y as a share of the axis height
+    ax_hist.text(price, 1.02, f"price €{price:,.0f}", color=INK, fontsize=9,
+                 ha="right" if price < np.median(values) else "left", transform=above)
     for key, value in zip(("P5", "P50", "P95"), np.percentile(values, [5, 50, 95])):
         ax_hist.axvline(value, color=MUTED, linewidth=1)
-        ax_hist.text(value, ax_hist.get_ylim()[1] * 0.85, f" {key}", color=MUTED, fontsize=8)
+        ax_hist.text(value, 1.02, key, color=MUTED, fontsize=9, ha="center", transform=above)
     ax_hist.set_title(f"ASML intrinsic value per share   ·   P(value < share price) = {(values < price).mean():.1%}",
-                      loc="left", fontsize=10, color=INK)
+                      loc="left", fontsize=10, color=INK, pad=22)
     ax_hist.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1, decimals=1))
     ax_hist.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f"€{x:,.0f}"))
     ax_hist.grid(axis="y", color=GRID, linewidth=0.6)
@@ -209,9 +242,10 @@ def plot(results: pd.DataFrame, tornado: pd.DataFrame) -> None:
                         color=np.where(deltas < 0, RED, BLUE))
     ax_tornado.axvline(center_value, color=MUTED, linewidth=1)
     ax_tornado.axvline(price, color=INK, linewidth=1.2)
-    ax_tornado.text(center_value, len(ordered) - 0.5, f"central €{center_value:,.0f} ", color=MUTED, fontsize=8,
-                    ha="right")
-    ax_tornado.text(price, len(ordered) - 0.5, f" price €{price:,.0f}", color=INK, fontsize=8, ha="left")
+    price_side, central_side = ("right", "left") if price < center_value else ("left", "right")
+    ax_tornado.text(center_value, len(ordered) - 0.5, f" central €{center_value:,.0f} ", color=MUTED, fontsize=8,
+                    ha=central_side)
+    ax_tornado.text(price, len(ordered) - 0.5, f" price €{price:,.0f} ", color=INK, fontsize=8, ha=price_side)
     ax_tornado.set_title("Sensitivity: each driver from its P5 to its P95, others at the central scenario",
                          loc="left", fontsize=10, color=INK)
     ax_tornado.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f"€{x:,.0f}"))
@@ -229,18 +263,19 @@ def plot_football_field(table: pd.DataFrame) -> None:
     """One bar per method from its low to its high value, a tick at its central value, the price as a line."""
     price = ASML_MARKET.share_price
     ordered = table.iloc[::-1]
-    fig, ax = plt.subplots(figsize=(9, 3.6))
+    fig, ax = plt.subplots(figsize=(9, 5.2))
     ax.barh(ordered.index, ordered["High"] - ordered["Low"], left=ordered["Low"], height=0.5, color=BLUE)
-    ax.scatter(ordered["Central"], ordered.index, marker="|", s=300, color=INK, zorder=3)
+    ax.scatter(ordered["Central"], ordered.index, marker="|", s=200, color="white", linewidth=2.5, zorder=3)
     for y, (low, central, high) in enumerate(ordered[["Low", "Central", "High"]].to_numpy()):
         ax.text(low, y, f"€{low:,.0f} ", ha="right", va="center", fontsize=8, color=MUTED)
         ax.text(high, y, f" €{high:,.0f}", ha="left", va="center", fontsize=8, color=MUTED)
-        ax.text(central, y + 0.32, f"€{central:,.0f}", ha="center", va="bottom", fontsize=8, color=INK)
+        ax.text(central, y + 0.28, f"€{central:,.0f}", ha="center", va="bottom", fontsize=8, color=INK,
+                bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.8}, zorder=4)
     ax.axvline(price, color=RED, linewidth=1.2)
-    ax.set_ylim(-0.9, len(ordered) - 0.4)
-    ax.text(price, -0.75, f" share price €{price:,.0f}", color=RED, fontsize=8)
+    ax.set_ylim(-1.0, len(ordered) - 0.3)
+    ax.text(price, -0.85, f" share price €{price:,.0f}", color=RED, fontsize=8)
     ax.set_xlim(table["Low"].min() * 0.8, table["High"].max() * 1.1)
-    ax.set_title("ASML value per share by method: low – high, tick = central", loc="left", fontsize=10, color=INK)
+    ax.set_title("ASML value per share by method: low to high, white tick = central value", loc="left", fontsize=10, color=INK)
     ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f"€{x:,.0f}"))
     ax.grid(axis="x", color=GRID, linewidth=0.6)
     style_axis(ax)
@@ -259,7 +294,9 @@ def main() -> None:
     regimes()
     correlation_effect()
     exit_results = terminal_methods(results)
-    field = relative_valuation(results, exit_results)
+    stressed = export_controls(results)
+    review()
+    field = relative_valuation(results, exit_results, stressed)
     tornado = sensitivities()
     plot(results, tornado)
     plot_football_field(field)
